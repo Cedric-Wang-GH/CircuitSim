@@ -1710,7 +1710,7 @@ The repository currently has **no `LICENSE` file**. For a public GitHub reposito
 标签：`v0.1.0`、`v0.2.0`、`v0.3.0`、`v0.4.0`、`v0.4.1`。  
 GitHub 远程：**尚未配置**；`gh` CLI 未安装；仓库尚未推送。  
 许可证：**尚未添加**（尚无 `LICENSE` 文件）。  
-当前分支：`main`。受 Git 跟踪文件：**58 个**（包含本文件）。
+当前分支：`main`。受 Git 跟踪文件：**59 个**（包含本文件与 Windows Release 工作流）。
 
 ### 测试基线
 
@@ -1757,7 +1757,7 @@ GitHub 远程：**尚未配置**；`gh` CLI 未安装；仓库尚未推送。
 
 1. **尚未推送到 GitHub**：没有远程仓库配置，`gh` CLI 未安装；本地分支为 `main`。
 2. **尚未选择许可证**：仓库没有 `LICENSE`。公开发布前建议在 MIT、Apache-2.0 等许可证中做明确选择。
-3. **没有 CI 工作流**：当前测试通过本地命令/临时运行器验证；可选添加 Windows GitHub Actions。
+3. **CI 与发布工作流**：已添加 Windows Release 工作流（推送 `v*` 标签或手动触发），会运行测试、构建自包含包并在标签触发时创建或更新 GitHub Release；尚无可选的 PR/分支持续集成。
 4. **标签与记录提交**：`v0.4.1` 标签指向图标版本提交 `db6feb7`；仓库整理提交 `b9dc730` 和 Prompt 记录提交 `404725f` 在其后。发布 GitHub Release 时，可按需要为最新 HEAD 新建标签。
 
 ### 后续维护
@@ -1773,3 +1773,4 @@ GitHub 远程：**尚未配置**；`gh` CLI 未安装；仓库尚未推送。
 - [ARCHITECTURE.md](ARCHITECTURE.md)：架构设计与扩展指南
 - [samples](../samples)：JSON 示例电路
 - [scripts](../scripts)：图标生成、UI 冒烟与发布脚本
+- [.github/workflows/release.yml](../.github/workflows/release.yml)：Windows 自动发布工作流
