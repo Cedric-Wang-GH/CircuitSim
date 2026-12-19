@@ -23,7 +23,7 @@ CircuitSim 是一个用 C#、.NET 10 和 WPF 实现的 Windows 桌面电路原�
 
 ![CircuitSim 主界面](docs/images/main-window.png)
 
-![瞬态仿真探针曲线窗口](docs/images/probe-transient.png)
+
 
 ## 功能
 
