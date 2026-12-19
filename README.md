@@ -111,6 +111,7 @@ CircuitSim/
 ├─ docs/
 │  ├─ ARCHITECTURE.md        # 架构设计
 │  ├─ INTERACTION_SPEC.md    # 交互规范
+│  ├─ PROMPT_LOG.md          # 开发对话与 Prompt 过程记录
 │  └─ images/                # README 使用的截图和图标
 ├─ scripts/                  # 图标生成、UI 冒烟、发布脚本
 ├─ README.md
@@ -121,6 +122,7 @@ CircuitSim/
 
 - [交互规范](docs/INTERACTION_SPEC.md)：缩放、元件库、布线、探针、右键操作等行为规则。
 - [架构设计](docs/ARCHITECTURE.md)：求解器、数据模型、几何连通、探针网表、路由和界面状态机。
+- [Prompt 过程记录](docs/PROMPT_LOG.md)：18 轮用户原话（逐字引用）、助手最终答复，以及版本、测试与设计追踪。
 
 ## 已知限制
 
