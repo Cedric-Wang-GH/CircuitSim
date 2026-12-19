@@ -1,0 +1,75 @@
+{
+  "Version": 1,
+  "Components": [
+    {
+      "Id": "v1",
+      "Name": "V1",
+      "Type": "VoltageSource",
+      "Value": 10,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 120,
+      "Y": 260,
+      "Rotation": 0
+    },
+    {
+      "Id": "r1",
+      "Name": "R1",
+      "Type": "Resistor",
+      "Value": 1000,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 300,
+      "Y": 140,
+      "Rotation": 0
+    },
+    {
+      "Id": "r2",
+      "Name": "R2",
+      "Type": "Resistor",
+      "Value": 1000,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 300,
+      "Y": 340,
+      "Rotation": 0
+    },
+    {
+      "Id": "gnd1",
+      "Name": "GND1",
+      "Type": "Ground",
+      "Value": 0,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 120,
+      "Y": 340,
+      "Rotation": 0
+    }
+  ],
+  "Wires": [
+    {
+      "ComponentA": "v1",
+      "PinA": 0,
+      "ComponentB": "r1",
+      "PinB": 0
+    },
+    {
+      "ComponentA": "r1",
+      "PinA": 1,
+      "ComponentB": "r2",
+      "PinB": 0
+    },
+    {
+      "ComponentA": "r2",
+      "PinA": 1,
+      "ComponentB": "v1",
+      "PinB": 1
+    },
+    {
+      "ComponentA": "v1",
+      "PinA": 1,
+      "ComponentB": "gnd1",
+      "PinB": 0
+    }
+  ]
+}

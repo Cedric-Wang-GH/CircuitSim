@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CircuitSim.App/CircuitSim.App.csproj" />
+    <Project Path="src/CircuitSim.Core/CircuitSim.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CircuitSim.App.Tests/CircuitSim.App.Tests.csproj" />
+    <Project Path="tests/CircuitSim.Core.Tests/CircuitSim.Core.Tests.csproj" />
+  </Folder>
+</Solution>

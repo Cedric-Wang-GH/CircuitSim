@@ -1,0 +1,118 @@
+{
+  "Version": 3,
+  "Components": [
+    {
+      "Id": "v1",
+      "Name": "V1",
+      "Type": "VoltageSource",
+      "Model": "",
+      "Value": 5,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 100,
+      "Y": 300,
+      "Rotation": 0
+    },
+    {
+      "Id": "r1",
+      "Name": "R1",
+      "Type": "Resistor",
+      "Model": "",
+      "Value": 1000,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 300,
+      "Y": 300,
+      "Rotation": 0
+    },
+    {
+      "Id": "c1",
+      "Name": "C1",
+      "Type": "Capacitor",
+      "Model": "",
+      "Value": 0.000001,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 500,
+      "Y": 300,
+      "Rotation": 0
+    },
+    {
+      "Id": "gnd1",
+      "Name": "GND1",
+      "Type": "Ground",
+      "Model": "",
+      "Value": 0,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 140,
+      "Y": 420,
+      "Rotation": 0
+    },
+    {
+      "Id": "gnd2",
+      "Name": "GND2",
+      "Type": "Ground",
+      "Model": "",
+      "Value": 0,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 540,
+      "Y": 420,
+      "Rotation": 0
+    }
+  ],
+  "Wires": [
+    {
+      "Id": "w1",
+      "Points": [
+        { "X": 60, "Y": 300 },
+        { "X": 60, "Y": 200 },
+        { "X": 260, "Y": 200 },
+        { "X": 260, "Y": 300 }
+      ]
+    },
+    {
+      "Id": "w2",
+      "Points": [
+        { "X": 340, "Y": 300 },
+        { "X": 460, "Y": 300 }
+      ]
+    },
+    {
+      "Id": "w3",
+      "Points": [
+        { "X": 140, "Y": 300 },
+        { "X": 140, "Y": 420 }
+      ]
+    },
+    {
+      "Id": "w4",
+      "Points": [
+        { "X": 540, "Y": 300 },
+        { "X": 540, "Y": 420 }
+      ]
+    }
+  ],
+  "ConnectionPoints": [],
+  "Probes": [
+    {
+      "Id": "vp1",
+      "Kind": "Voltage",
+      "X": 430,
+      "Y": 300,
+      "WireId": "w2",
+      "DirectionX": 1,
+      "DirectionY": 0
+    },
+    {
+      "Id": "ip1",
+      "Kind": "Current",
+      "X": 400,
+      "Y": 300,
+      "WireId": "w2",
+      "DirectionX": 1,
+      "DirectionY": 0
+    }
+  ]
+}

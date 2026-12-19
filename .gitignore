@@ -1,0 +1,14 @@
+# Build/test outputs
+bin/
+obj/
+TestResults/
+.vs/
+*.user
+*.suo
+
+# Generated local artifacts (UI smoke screenshots, release packages)
+/artifacts/
+
+# OS metadata
+.DS_Store
+Thumbs.db
