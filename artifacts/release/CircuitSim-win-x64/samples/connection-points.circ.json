@@ -1,0 +1,123 @@
+{
+  "Version": 2,
+  "Components": [
+    {
+      "Id": "v1",
+      "Name": "V1",
+      "Type": "VoltageSource",
+      "Value": 10,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 100,
+      "Y": 300,
+      "Rotation": 0
+    },
+    {
+      "Id": "r1",
+      "Name": "R1",
+      "Type": "Resistor",
+      "Value": 1000,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 300,
+      "Y": 300,
+      "Rotation": 0
+    },
+    {
+      "Id": "r2",
+      "Name": "R2",
+      "Type": "Resistor",
+      "Value": 1000,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 500,
+      "Y": 300,
+      "Rotation": 0
+    },
+    {
+      "Id": "gnd1",
+      "Name": "GND1",
+      "Type": "Ground",
+      "Value": 0,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 140,
+      "Y": 420,
+      "Rotation": 0
+    },
+    {
+      "Id": "gnd2",
+      "Name": "GND2",
+      "Type": "Ground",
+      "Value": 0,
+      "InitialValue": 0,
+      "IsClosed": true,
+      "X": 540,
+      "Y": 420,
+      "Rotation": 0
+    }
+  ],
+  "Wires": [
+    {
+      "Id": "w1",
+      "Points": [
+        { "X": 60, "Y": 300 },
+        { "X": 60, "Y": 200 },
+        { "X": 260, "Y": 200 },
+        { "X": 260, "Y": 300 }
+      ]
+    },
+    {
+      "Id": "w2",
+      "Points": [
+        { "X": 340, "Y": 300 },
+        { "X": 460, "Y": 300 }
+      ]
+    },
+    {
+      "Id": "w3",
+      "Points": [
+        { "X": 140, "Y": 300 },
+        { "X": 140, "Y": 420 }
+      ]
+    },
+    {
+      "Id": "w4",
+      "Points": [
+        { "X": 540, "Y": 300 },
+        { "X": 540, "Y": 420 }
+      ]
+    },
+    {
+      "Id": "w5",
+      "Points": [
+        { "X": 400, "Y": 300 },
+        { "X": 400, "Y": 180 }
+      ]
+    },
+    {
+      "Id": "w6",
+      "Points": [
+        { "X": 60, "Y": 200 },
+        { "X": 60, "Y": 120 }
+      ]
+    },
+    {
+      "Id": "w7",
+      "Points": [
+        { "X": 340, "Y": 300 },
+        { "X": 340, "Y": 200 },
+        { "X": 430, "Y": 200 },
+        { "X": 430, "Y": 250 }
+      ]
+    }
+  ],
+  "ConnectionPoints": [
+    {
+      "Id": "cp1",
+      "X": 400,
+      "Y": 300,
+      "Kind": "Manual"
+    }
+  ]
+}

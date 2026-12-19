@@ -1,0 +1,39 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v10.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "CircuitSim.App/1.0.0": {
+        "dependencies": {
+          "CircuitSim.Core": "1.0.0"
+        },
+        "runtime": {
+          "CircuitSim.App.dll": {}
+        }
+      },
+      "CircuitSim.Core/1.0.0": {
+        "runtime": {
+          "CircuitSim.Core.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "CircuitSim.App/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "CircuitSim.Core/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    }
+  }
+}
