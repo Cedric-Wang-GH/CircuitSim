@@ -69,6 +69,8 @@ dotnet run --project src/CircuitSim.App
 dotnet run --project src/CircuitSim.App -- samples/probe-demo.circ.json
 ```
 
+> 不想安装 .NET SDK 的最终用户，可以在 GitHub Releases 下载由发布工作流生成的 `CircuitSim-win-x64.zip`；仓库本身不提交编译产物。
+
 ## 示例电路
 
 | 文件 | 内容 |
@@ -96,11 +98,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1
 
 - 测试覆盖：求解器/非线性器件、几何与网格、路由与布局、元件库/收藏、文件迁移、探针网表、WPF 画布交互等。
 - UI 自动化截图输出到 `artifacts/screenshots/`，发布包输出到 `artifacts/release/`；这两处均为本地生成物，不在版本控制中。
+- 仓库的 GitHub Actions 工作流在推送 `v*` 标签或手动运行时，会自动运行测试并构建 `CircuitSim-win-x64.zip`；标签触发会在测试通过后创建或更新对应的 GitHub Release，手动触发只生成 Actions artifact。
 
 ## 项目结构
 
 ```text
 CircuitSim/
+├─ .github/workflows/release.yml # Windows 自动发布工作流
 ├─ src/
 │  ├─ CircuitSim.Core/       # MNA 求解器、非线性器件、NE555 宏模型
 │  └─ CircuitSim.App/        # WPF 界面、画布、元件库、探针、文件存取
@@ -122,7 +126,7 @@ CircuitSim/
 
 - [交互规范](docs/INTERACTION_SPEC.md)：缩放、元件库、布线、探针、右键操作等行为规则。
 - [架构设计](docs/ARCHITECTURE.md)：求解器、数据模型、几何连通、探针网表、路由和界面状态机。
-- [Prompt 过程记录](docs/PROMPT_LOG.md)：从 v0.1 到仓库整理阶段的用户提示、决策、验证与提交追踪。
+- [Prompt 过程记录](docs/PROMPT_LOG.md)：18 轮用户原话（逐字引用）、助手最终答复，以及版本、测试与设计追踪。
 
 ## 已知限制
 

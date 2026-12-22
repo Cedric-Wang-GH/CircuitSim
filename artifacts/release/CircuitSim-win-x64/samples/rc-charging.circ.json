@@ -1,5 +1,5 @@
 {
-  "Version": 1,
+  "Version": 3,
   "Components": [
     {
       "Id": "v1",
@@ -59,28 +59,34 @@
   ],
   "Wires": [
     {
-      "ComponentA": "v1",
-      "PinA": 0,
-      "ComponentB": "r1",
-      "PinB": 0
+      "Id": "w1",
+      "Points": [
+        { "X": 80, "Y": 260 },
+        { "X": 80, "Y": 220 },
+        { "X": 260, "Y": 220 },
+        { "X": 260, "Y": 260 }
+      ]
     },
     {
-      "ComponentA": "r1",
-      "PinA": 1,
-      "ComponentB": "c1",
-      "PinB": 0
+      "Id": "w2",
+      "Points": [
+        { "X": 340, "Y": 260 },
+        { "X": 440, "Y": 260 }
+      ]
     },
     {
-      "ComponentA": "v1",
-      "PinA": 1,
-      "ComponentB": "gnd1",
-      "PinB": 0
+      "Id": "w3",
+      "Points": [
+        { "X": 160, "Y": 260 },
+        { "X": 160, "Y": 340 }
+      ]
     },
     {
-      "ComponentA": "c1",
-      "PinA": 1,
-      "ComponentB": "gnd2",
-      "PinB": 0
+      "Id": "w4",
+      "Points": [
+        { "X": 520, "Y": 260 },
+        { "X": 520, "Y": 340 }
+      ]
     }
   ]
 }

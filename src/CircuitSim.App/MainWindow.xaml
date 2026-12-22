@@ -15,8 +15,6 @@
                 <MenuItem Header="保存" Click="SaveButton_Click" InputGestureText="Ctrl+S"/>
             </MenuItem>
             <MenuItem Header="编辑">
-                <MenuItem Header="撤销" Click="UndoMenuItem_Click" InputGestureText="Ctrl+Z"/>
-                <Separator/>
                 <MenuItem Header="旋转" Click="RotateButton_Click" InputGestureText="R"/>
             </MenuItem>
             <MenuItem Header="视图">
@@ -53,8 +51,6 @@
                          KeyDown="ComponentSearchBox_KeyDown"
                          ToolTip="输入名称、型号、英文别名或分类进行搜索，Enter 选择第一项"/>
                 <Separator/>
-                <ToggleButton x:Name="NodeToolButton" Content="连接点" Checked="NodeToolButton_Checked" Unchecked="NodeToolButton_Unchecked"
-                              ToolTip="在导线上放置连接点（Esc 退出）"/>
                 <ToggleButton x:Name="VoltageProbeButton" Content="电压探针" Checked="VoltageProbeButton_Checked"
                               Unchecked="VoltageProbeButton_Unchecked" ToolTip="点击导线或引脚放置电压探针（以地为参考，Esc 退出）"/>
                 <ToggleButton x:Name="CurrentProbeButton" Content="电流探针" Checked="CurrentProbeButton_Checked"

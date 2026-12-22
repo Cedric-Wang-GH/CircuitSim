@@ -10,7 +10,7 @@ using CircuitSim.App.Services;
 
 namespace CircuitSim.App.Controls;
 
-/// <summary>原理图画布：自由布线、连接点、碰撞避让与右键编辑。</summary>
+/// <summary>原理图画布：无节点铅笔布线、跨越跳线、碰撞绕行与右键编辑。</summary>
 public sealed class SchematicView : FrameworkElement
 {
     private const double NodeHitRadius = 9;
@@ -23,6 +23,16 @@ public sealed class SchematicView : FrameworkElement
     private const double MinZoom = 0.25;
     private const double MaxZoom = 4.0;
     private const int MaxNodeArms = 4;
+    private const double WiringSnapHysteresisPixels = 2.5;
+    private const double WiringAxisSwitchHysteresisPixels = 4.0;
+    private const double WiringEraserBacktrackPixels = 4.0;
+    private const double WiringPointerDeadbandPixels = 2.0;
+    private const double WiringVelocityMinPixelsPerMs = 0.04;
+    private const double WiringVelocityAngleToleranceDegrees = 15.0;
+    private const double WiringVelocityMinMagnitudeRatio = 0.6;
+    private const double WiringVelocityMaxMagnitudeRatio = 1.6;
+    private const double WiringVelocityResetGapMs = 220.0;
+    private const double WiringVelocitySmoothing = 0.4;
 
     /// <summary>画面中心点的世界坐标；与旧版默认画布中心保持一致，启动与“回中”都回到这里。</summary>
     public static readonly Point HomePoint = new(500, 250);
@@ -37,14 +47,35 @@ public sealed class SchematicView : FrameworkElement
     private IReadOnlyDictionary<string, string>? _cachedPreviewLabels;
     private DocumentHistory? _history;
 
-    private bool _nodeToolActive;
     private ProbeKind? _probeTool;
 
-    // 布线状态
+    // 铅笔布线状态：_wirePoints 只保存起点、拐点与当前头部，不保存中间的共线网格点。
     private bool _isWiring;
     private readonly List<Point> _wirePoints = new();
-    private readonly Stack<int> _wireChunkStarts = new();
-    private readonly List<Point> _previewPath = new();
+    private Point _wiringStartPoint;
+    private bool _wiringStartIsPin;
+    private readonly HashSet<string> _wiringStartWireIds = new(StringComparer.Ordinal);
+    private List<Point>? _collisionSnapshot;
+    private bool _collisionAwaitingRoute;
+    private bool _wiringInvalid;
+    private List<Rect> _wiringCollisionRects = new();
+    private Point _wiringSnappedTarget;
+    private bool _wiringErasing;
+    private Vector _wiringForwardDirection;
+    private double _wiringForwardExtreme;
+    private Point _wiringPointerSample;
+    private bool _hasWiringPointerSample;
+    private Vector _ctrlCollapsedPreviousDirection;
+    private Vector _wiringSmoothedVelocity;
+    private Vector _wiringLockedVelocity;
+    private Vector _wiringVelocityAxis;
+    private long _wiringVelocityTimestamp;
+    private bool _hasWiringVelocityTimestamp;
+    private bool _hasWiringSmoothedVelocity;
+    private Vector _wiringLastPointerMovement;
+    private bool _lShapeActive;
+    private List<Point>? _lShapePrefix;
+    private Vector _lShapeDirection;
 
     // 拖动状态
     private bool _dragging;
@@ -79,6 +110,7 @@ public sealed class SchematicView : FrameworkElement
     private static readonly Pen WirePen = FrozenPen(0x1F, 0x4E, 0x79, 2);
     private static readonly Pen SelectedWirePen = FrozenPen(0xE8, 0x6A, 0x17, 3);
     private static readonly Pen PreviewPen = CreatePreviewPen();
+    private static readonly Pen InvalidWirePen = FrozenPen(0xE0, 0x9A, 0x00, 3);
     private static readonly Pen SymbolPen = FrozenPen(0x1F, 0x29, 0x37, 2);
     private static readonly Pen ThickSymbolPen = FrozenPen(0x1F, 0x29, 0x37, 2.5);
     private static readonly Pen PinPen = FrozenPen(0x0F, 0x76, 0x6E, 1);
@@ -113,8 +145,6 @@ public sealed class SchematicView : FrameworkElement
 
     public event Action<string>? HintChanged;
 
-    public event Action<bool>? NodeToolModeChanged;
-
     public event Action<ProbeKind?>? ProbeToolChanged;
 
     public event Action<SchematicProbe>? ProbeActivated;
@@ -136,12 +166,6 @@ public sealed class SchematicView : FrameworkElement
             bool hadSelection = _selectedComponent is not null || _selectedWire is not null;
             _selectedComponent = null;
             _selectedWire = null;
-            bool wasNodeTool = _nodeToolActive;
-            _nodeToolActive = false;
-            if (wasNodeTool)
-            {
-                NodeToolModeChanged?.Invoke(false);
-            }
             if (hadProbeTool)
             {
                 ProbeToolChanged?.Invoke(null);
@@ -157,8 +181,6 @@ public sealed class SchematicView : FrameworkElement
     public SchematicComponent? SelectedComponent => _selectedComponent;
 
     public SchematicWire? SelectedWire => _selectedWire;
-
-    public bool NodeToolActive => _nodeToolActive;
 
     public ProbeKind? ProbeTool => _probeTool;
 
@@ -212,29 +234,6 @@ public sealed class SchematicView : FrameworkElement
         InvalidateVisual();
     }
 
-    public void SetNodeToolMode(bool active)
-    {
-        if (_nodeToolActive == active)
-        {
-            return;
-        }
-        if (active)
-        {
-            if (_probeTool is not null)
-            {
-                _probeTool = null;
-                ProbeToolChanged?.Invoke(null);
-            }
-            CancelAllInteractions();
-        }
-        _nodeToolActive = active;
-        InvalidateVisual();
-        NodeToolModeChanged?.Invoke(active);
-        HintChanged?.Invoke(active
-            ? "连接点模式：点击导线或导线交叉处放置连接点，Esc 退出。"
-            : "就绪：点击连接点开始布线；右键操作元件/导线/连接点。");
-    }
-
     public void SetProbeToolMode(ProbeKind? kind)
     {
         if (_probeTool == kind)
@@ -243,11 +242,6 @@ public sealed class SchematicView : FrameworkElement
         }
         if (kind is not null)
         {
-            if (_nodeToolActive)
-            {
-                _nodeToolActive = false;
-                NodeToolModeChanged?.Invoke(false);
-            }
             CancelAllInteractions();
         }
         _probeTool = kind;
@@ -265,10 +259,6 @@ public sealed class SchematicView : FrameworkElement
     {
         ArgumentNullException.ThrowIfNull(componentTemplate);
         CancelAllInteractions();
-        if (_nodeToolActive)
-        {
-            SetNodeToolMode(false);
-        }
         if (_probeTool is not null)
         {
             SetProbeToolMode(null);
@@ -306,7 +296,7 @@ public sealed class SchematicView : FrameworkElement
             return;
         }
 
-        if (_isWiring || _dragging || _nodeToolActive || _probeTool is not null || _selectedComponent is null)
+        if (_isWiring || _dragging || _probeTool is not null || _selectedComponent is null)
         {
             return;
         }
@@ -366,12 +356,7 @@ public sealed class SchematicView : FrameworkElement
         }
         if (_isWiring)
         {
-            FinishWiringOnEscape();
-            return;
-        }
-        if (_nodeToolActive)
-        {
-            SetNodeToolMode(false);
+            CancelWiring("已取消本次布线。");
             return;
         }
         if (_probeTool is not null)
@@ -380,43 +365,6 @@ public sealed class SchematicView : FrameworkElement
             return;
         }
         ApplySelection(null, null, true);
-    }
-
-    public bool TryHandleUndo()
-    {
-        if (_dragging)
-        {
-            CancelDrag();
-            return true;
-        }
-        if (_placementTemplate is not null)
-        {
-            CancelPlacement();
-            return true;
-        }
-        if (_rotationPreviewActive)
-        {
-            CancelRotation();
-            return true;
-        }
-        if (_isWiring)
-        {
-            if (_wireChunkStarts.Count > 0)
-            {
-                int start = _wireChunkStarts.Pop();
-                if (start < _wirePoints.Count)
-                {
-                    _wirePoints.RemoveRange(start, _wirePoints.Count - start);
-                }
-                _previewPath.Clear();
-                InvalidateVisual();
-                HintChanged?.Invoke("已撤销上一个固定拐点。");
-                return true;
-            }
-            ExitWiring();
-            return true;
-        }
-        return false;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -441,7 +389,6 @@ public sealed class SchematicView : FrameworkElement
 
         var document = ActiveDocument;
         var labels = GetLabelsFor(document);
-        var nodes = ConnectionPointAnalyzer.Analyze(document);
         bool empty = document.Components.Count == 0 &&
                      !_isWiring &&
                      _placementTemplate is null &&
@@ -449,15 +396,22 @@ public sealed class SchematicView : FrameworkElement
 
         if (!empty)
         {
-            foreach (var wire in document.Wires)
+            for (int wireIndex = 0; wireIndex < document.Wires.Count; wireIndex++)
             {
+                var wire = document.Wires[wireIndex];
                 var points = SchematicGeometry.Normalize(SchematicGeometry.GetPoints(wire));
                 if (points.Count < 2)
                 {
                     continue;
                 }
                 Pen pen = _selectedWire is not null && wire.Id == _selectedWire.Id ? SelectedWirePen : WirePen;
-                dc.DrawGeometry(null, pen, BuildPolyline(points));
+                var bridges = FindJumpers(
+                    points,
+                    document.Wires.Take(wireIndex)
+                        .Select(item => SchematicGeometry.Normalize(SchematicGeometry.GetPoints(item)))
+                        .Where(item => item.Count >= 2)
+                        .ToList());
+                dc.DrawGeometry(null, pen, BuildWireGeometry(points, bridges));
             }
 
             foreach (var component in document.Components)
@@ -481,15 +435,6 @@ public sealed class SchematicView : FrameworkElement
                 }
             }
 
-            // 自动连接点圆点（手动连接点、端口、3 分支及以上的拐角）。
-            foreach (var node in nodes)
-            {
-                if (!node.IsPin && node.ShowsDot)
-                {
-                    dc.DrawEllipse(NodeFill, NodePen, node.Position, NodeDrawRadius, NodeDrawRadius);
-                }
-            }
-
             foreach (var probe in document.Probes)
             {
                 DrawProbe(dc, probe);
@@ -497,14 +442,7 @@ public sealed class SchematicView : FrameworkElement
 
             if (_isWiring)
             {
-                if (_wirePoints.Count >= 2)
-                {
-                    dc.DrawGeometry(null, WirePen, BuildPolyline(_wirePoints));
-                }
-                if (_previewPath.Count >= 2)
-                {
-                    dc.DrawGeometry(null, PreviewPen, BuildPolyline(_previewPath));
-                }
+                DrawActiveWiring(dc, document);
             }
 
             if (_ghostComponent is not null)
@@ -517,7 +455,7 @@ public sealed class SchematicView : FrameworkElement
         if (empty)
         {
             var hint = MakeText(
-                "菜单栏选择元件；点击连接点布线；滚轮缩放、中键平移；右键退出当前操作。",
+                "菜单栏选择元件；点击端口或导线开始布线；滚轮缩放、中键平移；右键退出当前操作。",
                 14,
                 HintBrush);
             dc.DrawText(hint, new Point(
@@ -834,6 +772,187 @@ public sealed class SchematicView : FrameworkElement
         return geometry;
     }
 
+    private readonly record struct JumperBridge(int SegmentIndex, Point Position);
+
+    /// <summary>
+    /// 找出当前导线上需要画半圆跳线的位置：与更早导线（或自身更早线段）的“内部×内部”正交交叉。
+    /// T 型连接处两个线段都有公共端点，不会被当成跨越。
+    /// </summary>
+    private static List<JumperBridge> FindJumpers(
+        IReadOnlyList<Point> points,
+        IReadOnlyList<IReadOnlyList<Point>> earlierWires)
+    {
+        var bridges = new List<JumperBridge>();
+        void AddIfNew(int segmentIndex, Point point)
+        {
+            if (!bridges.Any(existing =>
+                    existing.SegmentIndex == segmentIndex &&
+                    SchematicGeometry.SamePoint(existing.Position, point)))
+            {
+                bridges.Add(new JumperBridge(segmentIndex, point));
+            }
+        }
+
+        for (int i = 0; i + 1 < points.Count; i++)
+        {
+            foreach (var earlier in earlierWires)
+            {
+                for (int j = 0; j + 1 < earlier.Count; j++)
+                {
+                    var intersection = SchematicGeometry.SegmentIntersection(
+                        points[i], points[i + 1], earlier[j], earlier[j + 1]);
+                    if (intersection is null)
+                    {
+                        continue;
+                    }
+                    if (SchematicGeometry.PointOnSegmentInterior(
+                            intersection.Value, points[i], points[i + 1]) &&
+                        SchematicGeometry.PointOnSegmentInterior(
+                            intersection.Value, earlier[j], earlier[j + 1]))
+                    {
+                        AddIfNew(i, intersection.Value);
+                    }
+                }
+            }
+
+            // 自身交叉：较新的线段跨过较早的非相邻线段。
+            for (int j = 0; j < i - 1; j++)
+            {
+                var intersection = SchematicGeometry.SegmentIntersection(
+                    points[i], points[i + 1], points[j], points[j + 1]);
+                if (intersection is not null &&
+                    SchematicGeometry.PointOnSegmentInterior(
+                        intersection.Value, points[i], points[i + 1]) &&
+                    SchematicGeometry.PointOnSegmentInterior(
+                        intersection.Value, points[j], points[j + 1]))
+                {
+                    AddIfNew(i, intersection.Value);
+                }
+            }
+        }
+        return bridges;
+    }
+
+    private static double Dot(Vector a, Vector b) => a.X * b.X + a.Y * b.Y;
+
+    private static StreamGeometry BuildWireGeometry(
+        IReadOnlyList<Point> points,
+        IReadOnlyList<JumperBridge> bridges)
+    {
+        if (bridges.Count == 0)
+        {
+            return BuildPolyline(points);
+        }
+
+        var bySegment = bridges
+            .GroupBy(bridge => bridge.SegmentIndex)
+            .ToDictionary(group => group.Key, group => group.Select(item => item.Position).ToList());
+        var geometry = new StreamGeometry();
+        using (var context = geometry.Open())
+        {
+            context.BeginFigure(points[0], false, false);
+            for (int i = 0; i + 1 < points.Count; i++)
+            {
+                Point a = points[i];
+                Point b = points[i + 1];
+                if (!bySegment.TryGetValue(i, out var centers))
+                {
+                    context.LineTo(b, true, true);
+                    continue;
+                }
+
+                Vector axis = UnitAxis(b - a);
+                if (axis.X == 0 && axis.Y == 0)
+                {
+                    context.LineTo(b, true, true);
+                    continue;
+                }
+                double length = (b - a).Length;
+                var positions = centers
+                    .Select(point => Dot(point - a, axis))
+                    .Where(value => value > 0.2 && value < length - 0.2)
+                    .OrderBy(value => value)
+                    .ToList();
+                if (positions.Count == 0)
+                {
+                    context.LineTo(b, true, true);
+                    continue;
+                }
+
+                Vector bulge = SchematicGeometry.IsHorizontal(a, b)
+                    ? new Vector(0, -1)
+                    : new Vector(1, 0);
+                double cursor = 0;
+                for (int k = 0; k < positions.Count; k++)
+                {
+                    double center = positions[k];
+                    double radius = Math.Min(5.0, Math.Min(center, length - center) - 0.1);
+                    if (k > 0)
+                    {
+                        radius = Math.Min(radius, (center - positions[k - 1]) / 2 - 0.1);
+                    }
+                    if (k + 1 < positions.Count)
+                    {
+                        radius = Math.Min(radius, (positions[k + 1] - center) / 2 - 0.1);
+                    }
+                    if (radius <= 0.5)
+                    {
+                        continue;
+                    }
+
+                    double start = center - radius;
+                    if (start > cursor + 1e-6)
+                    {
+                        context.LineTo(a + axis * start, true, true);
+                    }
+                    for (int step = 0; step <= 8; step++)
+                    {
+                        double t = -1 + step / 4.0;
+                        double along = t * radius;
+                        double height = Math.Sqrt(Math.Max(0, radius * radius - along * along));
+                        Point arcPoint = a + axis * (center + along) + bulge * height;
+                        context.LineTo(arcPoint, true, true);
+                    }
+                    cursor = center + radius;
+                }
+                if (cursor < length - 1e-6)
+                {
+                    context.LineTo(b, true, true);
+                }
+            }
+        }
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private void DrawActiveWiring(DrawingContext dc, SchematicDocument document)
+    {
+        if (_wirePoints.Count < 2)
+        {
+            return;
+        }
+        var points = SchematicGeometry.Normalize(_wirePoints);
+        if (points.Count < 2)
+        {
+            return;
+        }
+        var earlier = document.Wires
+            .Select(wire => SchematicGeometry.Normalize(SchematicGeometry.GetPoints(wire)))
+            .Where(item => item.Count >= 2)
+            .ToList();
+        var bridges = FindJumpers(points, earlier);
+        dc.DrawGeometry(null, PreviewPen, BuildWireGeometry(points, bridges));
+        if (_wiringInvalid && _wirePoints.Count >= 2)
+        {
+            Point a = _wirePoints[^2];
+            Point b = _wirePoints[^1];
+            if (!SchematicGeometry.SamePoint(a, b))
+            {
+                dc.DrawLine(InvalidWirePen, a, b);
+            }
+        }
+    }
+
     private IReadOnlyDictionary<string, string>? GetLabelsFor(SchematicDocument document)
     {
         if (ReferenceEquals(document, _document))
@@ -869,7 +988,7 @@ public sealed class SchematicView : FrameworkElement
         }
         var clickedProbe = HitTestProbe(position);
         if (clickedProbe is not null &&
-            !_isWiring && !_dragging && !_nodeToolActive &&
+            !_isWiring && !_dragging &&
             _placementTemplate is null && !_rotationPreviewActive)
         {
             if (e.ClickCount >= 2)
@@ -898,24 +1017,14 @@ public sealed class SchematicView : FrameworkElement
             e.Handled = true;
             return;
         }
-        if (_nodeToolActive)
+        if (TryStartWiringAt(position, out bool wiringTargetFound))
         {
-            HandleNodeToolClick(position);
             e.Handled = true;
             return;
         }
-
-        var nodes = ConnectionPointAnalyzer.Analyze(_document);
-        var node = ConnectionPointAnalyzer.FindNodeAt(nodes, position, NodeHitRadiusWorld);
-        if (node is not null)
+        if (wiringTargetFound)
         {
-            if (node.ArmCount >= MaxNodeArms)
-            {
-                HintChanged?.Invoke("该节点已有 4 个分支，不能再接入导线；请在导线旁侧点击连接。");
-                e.Handled = true;
-                return;
-            }
-            StartWiring(node.Position);
+            // 端口/导线存在但当前不可进入（满 4 分支或普通跨越点）：无动作，仅保留提示。
             e.Handled = true;
             return;
         }
@@ -978,7 +1087,7 @@ public sealed class SchematicView : FrameworkElement
         }
         if (_isWiring)
         {
-            UpdateWirePreview(position);
+            UpdateWirePreviewFromPointer(position, IsControlDown);
         }
     }
 
@@ -1060,37 +1169,25 @@ public sealed class SchematicView : FrameworkElement
         }
         else
         {
-            var nodes = ConnectionPointAnalyzer.Analyze(_document);
-            var node = ConnectionPointAnalyzer.FindNodeAt(nodes, position, NodeHitRadiusWorld);
-            if (node is not null)
+            var component = HitTestComponent(position);
+            if (component is not null)
             {
-                var item = new MenuItem { Header = node.ActionText, IsEnabled = node.ActionEnabled };
-                item.Click += (_, _) => ExecuteNodeAction(node);
+                string componentId = component.Id;
+                var item = new MenuItem { Header = "删除", IsEnabled = true };
+                item.Click += (_, _) => DeleteComponentById(componentId);
                 menu = new ContextMenu();
                 menu.Items.Add(item);
             }
             else
             {
-                var component = HitTestComponent(position);
-                if (component is not null)
+                var wire = HitTestWire(position);
+                if (wire is not null)
                 {
-                    string componentId = component.Id;
+                    string wireId = wire.Id;
                     var item = new MenuItem { Header = "删除", IsEnabled = true };
-                    item.Click += (_, _) => DeleteComponentById(componentId);
+                    item.Click += (_, _) => DeleteWireById(wireId);
                     menu = new ContextMenu();
                     menu.Items.Add(item);
-                }
-                else
-                {
-                    var wire = HitTestWire(position);
-                    if (wire is not null)
-                    {
-                        string wireId = wire.Id;
-                        var item = new MenuItem { Header = "删除", IsEnabled = true };
-                        item.Click += (_, _) => DeleteWireById(wireId);
-                        menu = new ContextMenu();
-                        menu.Items.Add(item);
-                    }
                 }
             }
         }
@@ -1125,8 +1222,7 @@ public sealed class SchematicView : FrameworkElement
         }
         if (_isWiring)
         {
-            FinishWiringOnEscape();
-            HintChanged?.Invoke("已退出布线。");
+            CancelWiring("已取消本次布线。");
             return true;
         }
         if (_probeTool is not null)
@@ -1142,235 +1238,1278 @@ public sealed class SchematicView : FrameworkElement
         return false;
     }
 
+    private static bool IsControlDown => (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+
+    private double WireTargetHitRadiusWorld =>
+        (WireHitDistance + ComponentGeometry.GridSize * 0.6) / _zoom;
+
+    /// <summary>空闲状态下左键命中的是端口或已有导线的任意位置时，进入布线。</summary>
+    private bool TryStartWiringAt(Point position, out bool targetFound)
+    {
+        targetFound = false;
+        if (WiringSupport.TryFindPinTarget(_document, position, NodeHitRadiusWorld, out Point pin))
+        {
+            targetFound = true;
+            if (WiringSupport.CountArmsAt(_document, pin) >= MaxNodeArms)
+            {
+                HintChanged?.Invoke("当前位置无法开始布线：该端口已有 4 个分支。");
+                return false;
+            }
+            StartWiring(pin);
+            _wiringStartIsPin = true;
+            _wiringStartWireIds.Clear();
+            return true;
+        }
+
+        if (WiringSupport.TryFindWireTarget(
+                _document,
+                position,
+                WireTargetHitRadiusWorld,
+                out Point wirePoint,
+                out IReadOnlyList<string> wireIds))
+        {
+            targetFound = true;
+            if (WiringSupport.IsOrdinaryCrossing(_document, wirePoint))
+            {
+                HintChanged?.Invoke("当前位置无法开始布线：普通跨越点不能作为起点。");
+                return false;
+            }
+            if (WiringSupport.CountArmsAt(_document, wirePoint) >= MaxNodeArms)
+            {
+                HintChanged?.Invoke("当前位置无法开始布线：该处已有 4 个分支。");
+                return false;
+            }
+            StartWiring(wirePoint);
+            _wiringStartIsPin = false;
+            _wiringStartWireIds.Clear();
+            foreach (string wireId in wireIds)
+            {
+                _wiringStartWireIds.Add(wireId);
+            }
+            return true;
+        }
+        return false;
+    }
+
     private void StartWiring(Point start)
     {
         _isWiring = true;
         _wirePoints.Clear();
         _wirePoints.Add(start);
-        _wireChunkStarts.Clear();
-        _previewPath.Clear();
-        _nodeToolActive = false;
+        _wiringStartPoint = start;
+        _wiringStartIsPin = false;
+        _wiringStartWireIds.Clear();
+        _collisionSnapshot = null;
+        _collisionAwaitingRoute = false;
+        _wiringInvalid = false;
+        _wiringCollisionRects = new List<Rect>();
+        _wiringSnappedTarget = start;
+        _wiringPointerSample = start;
+        _hasWiringPointerSample = true;
+        _ctrlCollapsedPreviousDirection = default;
+        _wiringLastPointerMovement = default;
+        ExitDiagonalLShape();
+        ResetWiringGestureTracking();
+        ResetWiringVelocityTracking();
+        var labels = GetLabelsFor(_document);
+        foreach (var component in _document.Components)
+        {
+            _wiringCollisionRects.AddRange(
+                ComponentGeometry.GetCollisionRects(component, labels, includeMargin: true));
+        }
         InvalidateVisual();
-        HintChanged?.Invoke("布线中：左键点击空白固定拐点，点击连接点或导线结束；右键退出并保留固定段。");
+        HintChanged?.Invoke(
+            "布线中：移动鼠标生成导线，反向移动擦除；左键点击端口或另一根已有导线结束，Esc/右键取消整条导线。");
     }
 
     private void HandleWiringClick(Point position)
-    {
-        var nodes = ConnectionPointAnalyzer.Analyze(_document);
-        var node = ConnectionPointAnalyzer.FindNodeAt(nodes, position, NodeHitRadiusWorld);
-        var context = SchematicLayoutEngine.BuildRoutingContext(_document, ViewportWorldRect, null, GetLabelsFor(_document));
-        Point lastFixed = _wirePoints[^1];
-
-        if (node is not null)
-        {
-            if (node.ArmCount >= MaxNodeArms)
-            {
-                HintChanged?.Invoke("该节点已有 4 个分支，不能再接入导线；请在导线旁侧点击连接。");
-                return;
-            }
-            if (SchematicGeometry.SamePoint(node.Position, lastFixed))
-            {
-                return;
-            }
-            var route = CircuitRouter.Route(context, lastFixed, node.Position);
-            if (route is null || route.Count == 0)
-            {
-                HintChanged?.Invoke("无法绕行到该连接点。");
-                return;
-            }
-            if (route.Count > 1)
-            {
-                _wirePoints.AddRange(route.Skip(1));
-            }
-            CommitWiring();
-            return;
-        }
-
-        // 点击元件内部无效；点击导线中段（无连接点）则自动接入并生成节点。
-        if (HitTestComponent(position) is not null)
-        {
-            return;
-        }
-        if (TryFindWireConnectionTarget(position, out Point wireTarget))
-        {
-            if (SchematicGeometry.SamePoint(wireTarget, lastFixed))
-            {
-                return;
-            }
-            if (!TryResolveWireConnectionTarget(
-                    lastFixed,
-                    context,
-                    wireTarget,
-                    out Point finalTarget,
-                    out Point? crossingPoint,
-                    out List<Point>? wireRoute) ||
-                wireRoute is null)
-            {
-                HintChanged?.Invoke("当前位置无法接入该导线。");
-                return;
-            }
-            _wirePoints.AddRange(wireRoute.Skip(1));
-            CommitWiring(finalTarget, crossingPoint);
-            if (crossingPoint is not null)
-            {
-                HintChanged?.Invoke("交叉点已有 4 个分支：交叉处全部导线已连通，新导线接入相邻网格点。");
-            }
-            return;
-        }
-
-        Point snapped = SchematicGeometry.Snap(position);
-        if (!CircuitRouter.IsFreeTargetPoint(context, snapped))
-        {
-            return;
-        }
-        if (SchematicGeometry.SamePoint(snapped, lastFixed))
-        {
-            return;
-        }
-
-        var path = CircuitRouter.Route(context, lastFixed, snapped);
-        if (path is null || path.Count < 2)
-        {
-            HintChanged?.Invoke("当前位置无法布出合法路径。");
-            return;
-        }
-
-        int chunkStart = _wirePoints.Count;
-        _wirePoints.AddRange(path.Skip(1));
-        _wireChunkStarts.Push(chunkStart);
-        _previewPath.Clear();
-        InvalidateVisual();
-    }
-
-    private void UpdateWirePreview(Point position)
     {
         if (!_isWiring)
         {
             return;
         }
-        Point lastFixed = _wirePoints[^1];
-        var nodes = ConnectionPointAnalyzer.Analyze(_document);
-        var node = ConnectionPointAnalyzer.FindNodeAt(nodes, position, NodeHitRadiusWorld);
-        var context = SchematicLayoutEngine.BuildRoutingContext(_document, ViewportWorldRect, null, GetLabelsFor(_document));
-
-        Point target;
-        bool targetIsWire = false;
-        List<Point>? resolvedRoute = null;
-        if (node is not null)
+        // 左键只负责结束；先把鼠标当前位置反映到蛇头，但空白点击不会固定拐点或结束。
+        UpdateWirePreview(position, IsControlDown);
+        if (_wirePoints.Count < 2)
         {
-            if (node.ArmCount >= MaxNodeArms)
-            {
-                _previewPath.Clear();
-                InvalidateVisual();
-                HintChanged?.Invoke("该节点已有 4 个分支，不能再接入导线；请在导线旁侧点击连接。");
-                return;
-            }
-            target = node.Position;
+            return;
         }
-        else if (TryFindWireConnectionTarget(position, out Point wireTarget))
+        if (_wiringInvalid)
         {
-            targetIsWire = true;
-            if (!TryResolveWireConnectionTarget(
-                    lastFixed,
-                    context,
-                    wireTarget,
-                    out target,
-                    out _,
-                    out resolvedRoute) ||
-                resolvedRoute is null)
+            if (_collisionAwaitingRoute || _collisionSnapshot is not null)
             {
-                _previewPath.Clear();
-                InvalidateVisual();
-                return;
+                HintChanged?.Invoke("当前导线在碰撞区暂停或与已有导线重合，暂时无法结束。");
             }
-        }
-        else if (!CircuitRouter.TryClampToFreeTarget(context, position, out target))
-        {
-            _previewPath.Clear();
-            InvalidateVisual();
             return;
         }
 
-        if (SchematicGeometry.SamePoint(target, lastFixed))
+        if (!TryGetFinishingTarget(out bool endIsPin, out string? error))
         {
-            _previewPath.Clear();
-            InvalidateVisual();
             return;
         }
-
-        var route = resolvedRoute ?? CircuitRouter.Route(context, lastFixed, target, allowEndOnCrossing: targetIsWire);
-        _previewPath.Clear();
-        if (route is not null && route.Count >= 2)
+        if (error is not null)
         {
-            _previewPath.AddRange(route);
+            HintChanged?.Invoke(error);
+            return;
         }
-        InvalidateVisual();
+        CommitWiring(endIsPin);
     }
 
-    private void CommitWiring(Point? autoJunctionPoint = null, Point? crossingJunctionPoint = null)
+    private bool TryGetFinishingTarget(out bool endIsPin, out string? error)
     {
-        var points = SchematicGeometry.Normalize(_wirePoints);
-        if (points.Count < 2)
+        endIsPin = false;
+        error = null;
+        Point head = _wirePoints[^1];
+        if (WiringSupport.SamePoint(head, _wiringStartPoint))
         {
-            ExitWiring();
-            return;
+            error = "当前位置无法结束布线：导线不能回到起点形成自交回路。";
+            return true;
+        }
+        if (HeadLiesOnEarlierActivePath())
+        {
+            error = "当前位置无法结束布线：导线不能接回自身形成回路。";
+            return true;
         }
 
-        RecordUndo();
-        if (autoJunctionPoint is not null)
+        if (WiringSupport.IsPointOnPin(_document, head))
         {
-            InsertJunctionVertices(autoJunctionPoint.Value);
+            endIsPin = true;
+            if (WiringSupport.CountArmsAt(_document, head) >= MaxNodeArms)
+            {
+                error = "当前位置无法结束布线：该端口已有 4 个分支。";
+            }
+            return true;
         }
-        if (crossingJunctionPoint is not null)
+
+        IReadOnlyList<string> wireIds = WiringSupport.GetWireIdsAtPoint(_document, head);
+        if (wireIds.Count == 0)
         {
-            InsertJunctionVertices(crossingJunctionPoint.Value);
+            return false;
+        }
+        endIsPin = false;
+        if (WiringSupport.IsOrdinaryCrossing(_document, head))
+        {
+            error = "当前位置无法结束布线：普通跨越点不能作为终点。";
+            return true;
+        }
+        if (WiringSupport.CountArmsAt(_document, head) >= MaxNodeArms)
+        {
+            error = "当前位置无法结束布线：该处已有 4 个分支。";
+            return true;
+        }
+        if (!_wiringStartIsPin &&
+            wireIds.Any(wireId => _wiringStartWireIds.Contains(wireId)))
+        {
+            error = "当前位置无法结束布线：请接入另一根已有导线，不能回到起始导线形成回路。";
+            return true;
+        }
+        return true;
+    }
+
+    private bool HeadLiesOnEarlierActivePath()
+    {
+        if (_wirePoints.Count < 3)
+        {
+            return false;
+        }
+        Point head = _wirePoints[^1];
+        for (int i = 0; i + 1 < _wirePoints.Count - 1; i++)
+        {
+            if (SchematicGeometry.PointOnSegment(head, _wirePoints[i], _wirePoints[i + 1]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void CommitWiring(bool endIsPin)
+    {
+        var normalized = SchematicGeometry.Normalize(_wirePoints);
+        if (normalized.Count < 2)
+        {
+            CancelWiring("已取消本次布线。");
+            return;
+        }
+        var points = SimplifyCompletedWirePath(normalized);
+        bool simplified = points.Count < normalized.Count;
+        Point end = points[^1];
+        if (!_wiringStartIsPin)
+        {
+            WiringSupport.EnsureVerticesAt(_document, _wiringStartPoint);
+        }
+        if (!endIsPin)
+        {
+            WiringSupport.EnsureVerticesAt(_document, end);
         }
         _document.Wires.Add(new SchematicWire
         {
             Points = points.Select(point => new WirePoint(point.X, point.Y)).ToList(),
         });
-        ExitWiring();
+        ClearWiringState();
+        _isWiring = false;
         InvalidateVisual();
+        HintChanged?.Invoke(simplified
+            ? "已生成导线并连接，并自动简化了锯齿拐点。"
+            : "已生成导线并连接。");
         DocumentChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private void InsertJunctionVertices(Point target)
+    /// <summary>
+    /// 布线结束时的自动修正：在保持起终点不变和几何合法（不进入碰撞区、不与已有导线共线重合、
+    /// 不自重合）的前提下，把多段折线贪心替换为 L 形或直线，消除密集锯齿。
+    /// </summary>
+    private List<Point> SimplifyCompletedWirePath(IReadOnlyList<Point> source)
     {
-        foreach (var wire in _document.Wires)
+        var points = source.ToList();
+        if (points.Count < 4)
         {
-            var points = SchematicGeometry.GetPoints(wire);
-            for (int i = 0; i + 1 < points.Count; i++)
+            return points;
+        }
+
+        int guard = 0;
+        while (guard++ < points.Count)
+        {
+            bool changed = false;
+            for (int i = 0; i + 3 < points.Count && !changed; i++)
             {
-                if (!SchematicGeometry.PointOnSegmentInterior(target, points[i], points[i + 1]))
+                for (int j = points.Count - 1; j >= i + 3 && !changed; j--)
                 {
-                    continue;
+                    Point start = points[i];
+                    Point finish = points[j];
+                    bool firstHorizontal = !SchematicGeometry.NearlyEqual(points[i + 1].X, start.X);
+                    var replacements = new List<List<Point>>();
+                    if (SchematicGeometry.NearlyEqual(start.X, finish.X) ||
+                        SchematicGeometry.NearlyEqual(start.Y, finish.Y))
+                    {
+                        replacements.Add(new List<Point> { start, finish });
+                    }
+                    else
+                    {
+                        var horizontalFirst = new List<Point>
+                        {
+                            start,
+                            new Point(finish.X, start.Y),
+                            finish,
+                        };
+                        var verticalFirst = new List<Point>
+                        {
+                            start,
+                            new Point(start.X, finish.Y),
+                            finish,
+                        };
+                        if (firstHorizontal)
+                        {
+                            replacements.Add(horizontalFirst);
+                            replacements.Add(verticalFirst);
+                        }
+                        else
+                        {
+                            replacements.Add(verticalFirst);
+                            replacements.Add(horizontalFirst);
+                        }
+                    }
+
+                    foreach (var replacement in replacements)
+                    {
+                        var candidate = new List<Point>();
+                        candidate.AddRange(points.Take(i + 1));
+                        candidate.AddRange(replacement.Skip(1));
+                        candidate.AddRange(points.Skip(j + 1));
+                        candidate = SchematicGeometry.Normalize(candidate);
+                        if (candidate.Count >= points.Count ||
+                            !IsSimplifiedWirePathAllowed(candidate))
+                        {
+                            continue;
+                        }
+                        points = candidate;
+                        changed = true;
+                        break;
+                    }
                 }
-                points.Insert(i + 1, target);
-                SchematicGeometry.SetPoints(wire, points);
+            }
+            if (!changed)
+            {
                 break;
             }
         }
+        return points;
     }
 
-    private void FinishWiringOnEscape()
+    private bool IsSimplifiedWirePathAllowed(IReadOnlyList<Point> points)
     {
-        if (_wireChunkStarts.Count > 0 && _wirePoints.Count >= 2)
+        if (points.Count < 2)
         {
-            CommitWiring();
+            return false;
+        }
+        for (int i = 0; i + 1 < points.Count; i++)
+        {
+            Point a = points[i];
+            Point b = points[i + 1];
+            if (SchematicGeometry.SamePoint(a, b) ||
+                (!SchematicGeometry.IsHorizontal(a, b) && !SchematicGeometry.IsVertical(a, b)))
+            {
+                return false;
+            }
+            if (SegmentHitsCollision(a, b) || WiringSupport.OverlapsAnyWire(_document, a, b))
+            {
+                return false;
+            }
+            for (int j = 0; j + 1 < i; j++)
+            {
+                if (SchematicGeometry.SegmentsCollinearOverlap(
+                        a, b, points[j], points[j + 1]))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void ClearWiringState()
+    {
+        _wirePoints.Clear();
+        _wiringStartWireIds.Clear();
+        _wiringStartIsPin = false;
+        _collisionSnapshot = null;
+        _collisionAwaitingRoute = false;
+        _wiringInvalid = false;
+        _wiringCollisionRects = new List<Rect>();
+        _wiringSnappedTarget = default;
+        _wiringPointerSample = default;
+        _hasWiringPointerSample = false;
+        _ctrlCollapsedPreviousDirection = default;
+        _wiringLastPointerMovement = default;
+        ExitDiagonalLShape();
+        ResetWiringGestureTracking();
+        ResetWiringVelocityTracking();
+    }
+
+    private void CancelWiring(string? hint = null)
+    {
+        if (!_isWiring)
+        {
+            return;
+        }
+        ClearWiringState();
+        _isWiring = false;
+        InvalidateVisual();
+        if (hint is not null)
+        {
+            HintChanged?.Invoke(hint);
+        }
+    }
+
+    /// <summary>过滤小于约 2 个屏幕像素的鼠标采样；位移从上次已接受的采样累计，不会永久丢失慢速移动。</summary>
+    private void UpdateWirePreviewFromPointer(Point position, bool ctrl) =>
+        UpdateWirePreviewFromPointerAt(position, ctrl, Environment.TickCount64);
+
+    private void UpdateWirePreviewFromPointerAt(Point position, bool ctrl, long timestampMs)
+    {
+        if (!_isWiring || _wirePoints.Count == 0)
+        {
+            return;
+        }
+        double deadband = Math.Min(WiringPointerDeadbandPixels / _zoom, ComponentGeometry.GridSize * 0.25);
+        if (_hasWiringPointerSample &&
+            (position - _wiringPointerSample).Length < deadband)
+        {
+            return;
+        }
+
+        Vector pointerMovement = _hasWiringPointerSample
+            ? position - _wiringPointerSample
+            : default;
+        if (_hasWiringPointerSample && _hasWiringVelocityTimestamp)
+        {
+            long elapsed = timestampMs - _wiringVelocityTimestamp;
+            if (elapsed > WiringVelocityResetGapMs || elapsed < 0)
+            {
+                // 停顿后重新起步：旧速度已经不能代表当前方向。
+                ResetWiringVelocityTracking();
+            }
+            else if (elapsed > 0)
+            {
+                Vector screenVelocity = (position - _wiringPointerSample) * (_zoom / elapsed);
+                UpdateWiringVelocity(screenVelocity);
+            }
+        }
+
+        _wiringLastPointerMovement = pointerMovement;
+        _wiringPointerSample = position;
+        _hasWiringPointerSample = true;
+        _wiringVelocityTimestamp = timestampMs;
+        _hasWiringVelocityTimestamp = true;
+        UpdateWirePreview(position, ctrl);
+    }
+
+    private void UpdateWirePreview(Point position, bool ctrl)
+    {
+        if (!_isWiring || _wirePoints.Count == 0)
+        {
+            return;
+        }
+        bool wasInvalid = _wiringInvalid;
+        Point target = ResolveStabilizedWiringTarget(position);
+        if (IsPointInCollision(position))
+        {
+            // 第一次进入碰撞区时保存完整快照；以后每次返回碰撞区都退回该快照。
+            _collisionSnapshot ??= new List<Point>(_wirePoints);
+            RestoreCollisionSnapshot();
+            ExitDiagonalLShape();
+            ResetWiringGestureTracking();
+            _collisionAwaitingRoute = true;
+            _wiringInvalid = true;
+            if (!wasInvalid)
+            {
+                HintChanged?.Invoke("已进入碰撞区：导线冻结在最后合法位置并标黄；移出后自动绕行。");
+            }
+            InvalidateVisual();
+            return;
+        }
+
+        if (_collisionAwaitingRoute)
+        {
+            ExitDiagonalLShape();
+            Point frozenHead = _wirePoints[^1];
+            if (SchematicGeometry.SamePoint(frozenHead, target))
+            {
+                _collisionAwaitingRoute = false;
+                _wiringInvalid = false;
+                ResetWiringGestureTracking();
+                InvalidateVisual();
+                return;
+            }
+            var route = FindCollisionRoute(frozenHead, target);
+            if (route is not null && route.Count >= 2)
+            {
+                if (_collisionSnapshot is not null)
+                {
+                    _wirePoints.Clear();
+                    _wirePoints.AddRange(_collisionSnapshot);
+                }
+                for (int i = 1; i < route.Count; i++)
+                {
+                    if (!SchematicGeometry.SamePoint(_wirePoints[^1], route[i]))
+                    {
+                        _wirePoints.Add(route[i]);
+                    }
+                }
+                _collisionAwaitingRoute = false;
+                _wiringInvalid = false;
+                ResetWiringGestureTracking();
+                InvalidateVisual();
+                return;
+            }
+            // 没有合法路径：保持冻结位置与黄色警告，每次鼠标移动时继续重试。
+            _wiringInvalid = true;
+            if (!wasInvalid)
+            {
+                HintChanged?.Invoke("未找到合法绕行路径：导线已暂停并标黄，继续移动鼠标会自动重试。");
+            }
+            InvalidateVisual();
+            return;
+        }
+
+        _wiringInvalid = false;
+        if (ctrl)
+        {
+            ExitDiagonalLShape();
+            UpdateWiringWithControl(target, position);
+        }
+        else if (!TryUpdateDiagonalLShape(target))
+        {
+            UpdateWiringNormally(target, position);
+        }
+        SynchronizeWiringGestureTracking(position);
+        if (_wiringInvalid && !wasInvalid)
+        {
+            HintChanged?.Invoke("当前位置无法继续走线：导线进入碰撞区或与已有导线重合，已暂停并标黄。");
+        }
+        InvalidateVisual();
+    }
+
+    private void RestoreCollisionSnapshot()
+    {
+        if (_collisionSnapshot is null)
+        {
+            return;
+        }
+        _wirePoints.Clear();
+        _wirePoints.AddRange(_collisionSnapshot);
+    }
+
+    private bool IsPointInCollision(Point point)
+    {
+        foreach (var rect in _wiringCollisionRects)
+        {
+            if (SchematicGeometry.PointInRect(rect, point))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool SegmentHitsCollision(Point from, Point to)
+    {
+        foreach (var rect in _wiringCollisionRects)
+        {
+            if (SchematicGeometry.SegmentIntersectsRect(from, to, rect))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Point>? FindCollisionRoute(Point start, Point end)
+    {
+        try
+        {
+            var context = SchematicLayoutEngine.BuildRoutingContext(
+                _document,
+                ViewportWorldRect,
+                null,
+                GetLabelsFor(_document));
+            return CircuitRouter.Route(
+                context,
+                start,
+                end,
+                allowEndOnCrossing: true,
+                objective: RoutingObjective.ShortestThenCrossings);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>鼠标跨过最近格点中线后，还要再多走几个屏幕像素才切换目标格点，避免临界抖动。</summary>
+    private Point ResolveStabilizedWiringTarget(Point position)
+    {
+        double grid = ComponentGeometry.GridSize;
+        double hysteresis = Math.Min(WiringSnapHysteresisPixels / _zoom, grid * 0.35);
+        double gx = position.X / grid;
+        double gy = position.Y / grid;
+        double cx = Math.Round(_wiringSnappedTarget.X / grid);
+        double cy = Math.Round(_wiringSnappedTarget.Y / grid);
+        double nx = Math.Round(gx);
+        double ny = Math.Round(gy);
+
+        if (nx != cx)
+        {
+            double sign = Math.Sign(nx - cx);
+            double boundary = cx + 0.5 * sign;
+            if (sign * (gx - boundary) > hysteresis / grid)
+            {
+                cx = nx;
+            }
+        }
+        if (ny != cy)
+        {
+            double sign = Math.Sign(ny - cy);
+            double boundary = cy + 0.5 * sign;
+            if (sign * (gy - boundary) > hysteresis / grid)
+            {
+                cy = ny;
+            }
+        }
+
+        _wiringSnappedTarget = new Point(cx * grid, cy * grid);
+        return _wiringSnappedTarget;
+    }
+
+    private void ResetWiringGestureTracking()
+    {
+        _wiringErasing = false;
+        _wiringForwardDirection = default;
+        _wiringForwardExtreme = 0;
+    }
+
+    /// <summary>一次走线更新可能刚好在换向后抵达目标；事件结束时同步方向，下一次回退才能正确计迟滞。</summary>
+    private void SynchronizeWiringGestureTracking(Point rawMouse)
+    {
+        Vector current = CurrentDirection();
+        if (!SameDirection(current, _wiringForwardDirection))
+        {
+            _wiringForwardDirection = current;
+            _wiringForwardExtreme = ProjectOnDirection(rawMouse, current);
+        }
+        else if (!_wiringErasing)
+        {
+            _wiringForwardExtreme = Math.Max(
+                _wiringForwardExtreme,
+                ProjectOnDirection(rawMouse, current));
+        }
+    }
+
+    private void ResetWiringVelocityTracking()
+    {
+        _wiringSmoothedVelocity = default;
+        _wiringLockedVelocity = default;
+        _wiringVelocityAxis = default;
+        _wiringVelocityTimestamp = 0;
+        _hasWiringVelocityTimestamp = false;
+        _hasWiringSmoothedVelocity = false;
+    }
+
+    /// <summary>
+    /// 屏幕像素/毫秒的速度矢量。方向与大小都稳定时保留旧锁定矢量；
+    /// 任一变化超过阈值才接受新矢量并更新主轴。
+    /// </summary>
+    private void UpdateWiringVelocity(Vector instantVelocity)
+    {
+        if (!_hasWiringSmoothedVelocity)
+        {
+            _wiringSmoothedVelocity = instantVelocity;
+            _hasWiringSmoothedVelocity = true;
         }
         else
         {
-            ExitWiring();
+            _wiringSmoothedVelocity =
+                _wiringSmoothedVelocity * (1 - WiringVelocitySmoothing) +
+                instantVelocity * WiringVelocitySmoothing;
+        }
+
+        double speed = _wiringSmoothedVelocity.Length;
+        if (speed < WiringVelocityMinPixelsPerMs)
+        {
+            _wiringLockedVelocity = default;
+            _wiringVelocityAxis = default;
+            return;
+        }
+
+        bool changed = _wiringLockedVelocity.LengthSquared < 1e-12;
+        if (!changed)
+        {
+            double lockedSpeed = _wiringLockedVelocity.Length;
+            double cosine = Dot(_wiringSmoothedVelocity, _wiringLockedVelocity) / (speed * lockedSpeed);
+            double ratio = speed / lockedSpeed;
+            double cosineThreshold = Math.Cos(
+                WiringVelocityAngleToleranceDegrees * Math.PI / 180.0);
+            changed = cosine < cosineThreshold ||
+                      ratio < WiringVelocityMinMagnitudeRatio ||
+                      ratio > WiringVelocityMaxMagnitudeRatio;
+        }
+        if (changed)
+        {
+            _wiringLockedVelocity = _wiringSmoothedVelocity;
+            _wiringVelocityAxis = DominantVelocityAxis(_wiringLockedVelocity);
         }
     }
 
-    private void ExitWiring()
+    private static Vector DominantVelocityAxis(Vector velocity)
     {
-        _isWiring = false;
+        if (Math.Abs(velocity.X) >= Math.Abs(velocity.Y) && Math.Abs(velocity.X) > 1e-9)
+        {
+            return new Vector(Math.Sign(velocity.X), 0);
+        }
+        if (Math.Abs(velocity.Y) > 1e-9)
+        {
+            return new Vector(0, Math.Sign(velocity.Y));
+        }
+        return default;
+    }
+
+    private double AxisSwitchHysteresisWorld =>
+        Math.Min(WiringAxisSwitchHysteresisPixels / _zoom, ComponentGeometry.GridSize * 0.6);
+
+    private double EraserBacktrackWorld =>
+        Math.Min(WiringEraserBacktrackPixels / _zoom, ComponentGeometry.GridSize * 0.45);
+
+    private static double ProjectOnDirection(Point point, Vector direction)
+    {
+        if (direction.X != 0)
+        {
+            return point.X * direction.X;
+        }
+        if (direction.Y != 0)
+        {
+            return point.Y * direction.Y;
+        }
+        return 0;
+    }
+
+    private void ExitDiagonalLShape()
+    {
+        _lShapeActive = false;
+        _lShapePrefix = null;
+        _lShapeDirection = default;
+    }
+
+    /// <summary>
+    /// 先沿当前基准方向把原线段延伸到目标的前向投影，再从末端用一段垂直连接线接到鼠标。
+    /// 运动方向与基准方向夹角超过 90° 时退出，交回原来的逐格/擦除逻辑。
+    /// </summary>
+    private bool TryUpdateDiagonalLShape(Point target)
+    {
+        Vector movement = _wiringLastPointerMovement;
+        if (movement.LengthSquared < 1e-12 && _wirePoints.Count > 0)
+        {
+            // 直接以目标驱动的预览/点击没有独立鼠标位移时，用“头到目标”的方向作为运动方向的近似。
+            movement = target - _wirePoints[^1];
+        }
+        bool hasMovement = movement.LengthSquared > 1e-12;
+        List<Point> prefix;
+        Vector baseDirection;
+        Point anchor;
+
+        if (_lShapeActive)
+        {
+            if (_lShapePrefix is null || _lShapePrefix.Count == 0 ||
+                (_lShapeDirection.X == 0 && _lShapeDirection.Y == 0))
+            {
+                ExitDiagonalLShape();
+                return false;
+            }
+            if (hasMovement && Dot(movement, _lShapeDirection) < -1e-6)
+            {
+                ExitDiagonalLShape();
+                return false;
+            }
+            prefix = _lShapePrefix;
+            baseDirection = _lShapeDirection;
+            anchor = prefix[^1];
+        }
+        else
+        {
+            if (!hasMovement)
+            {
+                return false;
+            }
+            if (_wirePoints.Count >= 2)
+            {
+                Vector current = CurrentDirection();
+                if (current.X == 0 && current.Y == 0)
+                {
+                    return false;
+                }
+                if (Dot(movement, current) <= 1e-6)
+                {
+                    return false;
+                }
+                baseDirection = current;
+                anchor = _wirePoints[^2];
+                prefix = _wirePoints.Take(_wirePoints.Count - 1).ToList();
+            }
+            else if (_wirePoints.Count == 1)
+            {
+                // 第一笔斜向拖动还没有旧方向，以鼠标运动的主轴作为基准方向。
+                baseDirection = DominantVelocityAxis(movement);
+                if (baseDirection.X == 0 && baseDirection.Y == 0)
+                {
+                    return false;
+                }
+                anchor = _wirePoints[0];
+                prefix = new List<Point> { anchor };
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        double forward = Dot(target - anchor, baseDirection);
+        Vector perpendicularAxis = new(-baseDirection.Y, baseDirection.X);
+        double side = Dot(target - anchor, perpendicularAxis);
+        if (forward <= 1e-6)
+        {
+            if (_lShapeActive)
+            {
+                ExitDiagonalLShape();
+            }
+            return false;
+        }
+        if (!_lShapeActive)
+        {
+            if (Math.Abs(side) <= 1e-6)
+            {
+                return false;
+            }
+            Point head = _wirePoints[^1];
+            double headForward = Dot(head - anchor, baseDirection);
+            if (forward <= headForward + 1e-6)
+            {
+                // 只有沿基准方向确实向前延伸时，才进入 L 型模式。
+                return false;
+            }
+        }
+
+        Point baseEnd = anchor + baseDirection * forward;
+        var candidate = new List<Point>(prefix) { baseEnd };
+        if (!SchematicGeometry.SamePoint(baseEnd, target))
+        {
+            candidate.Add(target);
+        }
+
+        if (!IsDiagonalLShapeCandidateAllowed(prefix, candidate))
+        {
+            if (_lShapeActive)
+            {
+                _wiringInvalid = true;
+                return true;
+            }
+            return false;
+        }
+
+        if (!_lShapeActive)
+        {
+            _lShapeActive = true;
+            _lShapePrefix = prefix;
+            _lShapeDirection = baseDirection;
+            ResetWiringGestureTracking();
+        }
         _wirePoints.Clear();
-        _wireChunkStarts.Clear();
-        _previewPath.Clear();
-        InvalidateVisual();
+        _wirePoints.AddRange(candidate);
+        return true;
+    }
+
+    private bool IsDiagonalLShapeCandidateAllowed(
+        IReadOnlyList<Point> prefix,
+        IReadOnlyList<Point> candidate)
+    {
+        int prefixCount = prefix.Count;
+        for (int i = prefixCount - 1; i + 1 < candidate.Count; i++)
+        {
+            Point a = candidate[i];
+            Point b = candidate[i + 1];
+            if (SchematicGeometry.SamePoint(a, b))
+            {
+                continue;
+            }
+            if (SegmentHitsCollision(a, b) || WiringSupport.OverlapsAnyWire(_document, a, b))
+            {
+                return false;
+            }
+            for (int j = 0; j + 1 < prefixCount; j++)
+            {
+                if (SchematicGeometry.SegmentsCollinearOverlap(
+                        a, b, prefix[j], prefix[j + 1]))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void UpdateWiringNormally(Point target, Point rawMouse)
+    {
+        int guard = 0;
+        while (!SchematicGeometry.SamePoint(_wirePoints[^1], target) && guard++ < 4096)
+        {
+            Point head = _wirePoints[^1];
+            Vector current = CurrentDirection();
+            if (!SameDirection(current, _wiringForwardDirection))
+            {
+                _wiringForwardDirection = current;
+                _wiringForwardExtreme = ProjectOnDirection(rawMouse, current);
+            }
+
+            bool hasSegment = _wirePoints.Count >= 2 && (current.X != 0 || current.Y != 0);
+            double targetProjection = hasSegment
+                ? (target.X - head.X) * current.X + (target.Y - head.Y) * current.Y
+                : 0;
+            if (_wiringErasing && (!hasSegment || targetProjection >= -1e-6))
+            {
+                _wiringErasing = false;
+                _wiringForwardExtreme = ProjectOnDirection(rawMouse, current);
+            }
+            if (hasSegment && !_wiringErasing)
+            {
+                double pointerProjection = ProjectOnDirection(rawMouse, current);
+                _wiringForwardExtreme = Math.Max(_wiringForwardExtreme, pointerProjection);
+                if (targetProjection < -1e-6 &&
+                    _wiringForwardExtreme - pointerProjection >= EraserBacktrackWorld)
+                {
+                    _wiringErasing = true;
+                }
+            }
+
+            Vector direction = ChooseStepDirection(target, rawMouse, _wiringErasing);
+            if (direction.X == 0 && direction.Y == 0)
+            {
+                break;
+            }
+            bool reverses = hasSegment && SameDirection(direction, -current);
+            if (!TryApplyNormalStep(direction))
+            {
+                break;
+            }
+            if (!reverses)
+            {
+                _wiringErasing = false;
+            }
+        }
+        if (SchematicGeometry.SamePoint(_wirePoints[^1], target))
+        {
+            // 到达当前鼠标目标后，本次“持续回退”结束；下一次回退重新计算迟滞。
+            _wiringErasing = false;
+        }
+    }
+
+    private Vector ChooseStepDirection(Point target, Point rawMouse, bool allowErase)
+    {
+        Point head = _wirePoints[^1];
+        double dx = target.X - head.X;
+        double dy = target.Y - head.Y;
+        bool needX = Math.Abs(dx) > 1e-6;
+        bool needY = Math.Abs(dy) > 1e-6;
+        if (!needX && !needY)
+        {
+            return default;
+        }
+
+        Vector current = CurrentDirection();
+        if (_wirePoints.Count >= 2)
+        {
+            double along = dx * current.X + dy * current.Y;
+            if (along < -1e-6)
+            {
+                // 反向移动优先做橡皮擦，而不是借机拐弯或新建一条路线。
+                return allowErase ? new Vector(-current.X, -current.Y) : default;
+            }
+        }
+
+        bool chooseX;
+        if (!needY)
+        {
+            chooseX = true;
+        }
+        else if (!needX)
+        {
+            chooseX = false;
+        }
+        else
+        {
+            if (_wiringVelocityAxis.X != 0)
+            {
+                // 速度方向与大小都稳定：按锁定速度的主轴前进，不让目标格点的细微抖动带着拐弯。
+                chooseX = true;
+            }
+            else if (_wiringVelocityAxis.Y != 0)
+            {
+                chooseX = false;
+            }
+            else
+            {
+                double remainingX = Math.Abs(rawMouse.X - head.X);
+                double remainingY = Math.Abs(rawMouse.Y - head.Y);
+                double axisLead = AxisSwitchHysteresisWorld;
+                if (current.X != 0)
+                {
+                    // 当前轴保持主导，另一轴明显领先才切换，防止 45° 附近的细小抖动造成台阶翻转。
+                    chooseX = remainingX + axisLead >= remainingY;
+                }
+                else if (current.Y != 0)
+                {
+                    chooseX = remainingX >= remainingY + axisLead;
+                }
+                else
+                {
+                    chooseX = remainingX >= remainingY;
+                }
+            }
+        }
+        return chooseX
+            ? new Vector(Math.Sign(dx), 0)
+            : new Vector(0, Math.Sign(dy));
+    }
+
+    private Vector CurrentDirection()
+    {
+        if (_wirePoints.Count < 2)
+        {
+            return default;
+        }
+        Vector delta = _wirePoints[^1] - _wirePoints[^2];
+        if (Math.Abs(delta.X) >= Math.Abs(delta.Y))
+        {
+            return new Vector(Math.Sign(delta.X), 0);
+        }
+        return new Vector(0, Math.Sign(delta.Y));
+    }
+
+    private static Vector UnitAxis(Vector value)
+    {
+        if (Math.Abs(value.X) >= Math.Abs(value.Y))
+        {
+            return new Vector(Math.Sign(value.X), 0);
+        }
+        return new Vector(0, Math.Sign(value.Y));
+    }
+
+    private static bool SameDirection(Vector a, Vector b) =>
+        Math.Abs(a.X - b.X) < 1e-9 && Math.Abs(a.Y - b.Y) < 1e-9;
+
+    /// <summary>把蛇头向目标移动一个网格；反向则缩短当前段或弹出拐点。</summary>
+    private bool TryApplyNormalStep(Vector stepDirection)
+    {
+        double grid = ComponentGeometry.GridSize;
+        Vector step = UnitAxis(stepDirection);
+        Point head = _wirePoints[^1];
+        if (_wirePoints.Count == 1)
+        {
+            Point next = head + step * grid;
+            if (!ValidateNewWiringSegment(head, next))
+            {
+                return false;
+            }
+            _wirePoints.Add(next);
+            return true;
+        }
+
+        Point previous = _wirePoints[^2];
+        Vector current = UnitAxis(head - previous);
+        if (SameDirection(step, -current))
+        {
+            if ((head - previous).Length <= grid + 1e-6)
+            {
+                _wirePoints.RemoveAt(_wirePoints.Count - 1);
+                // Ctrl 折叠产生的零长度段没有实际几何；当前段擦到该锚点后，锚点本身不再留下重复点。
+                while (_wirePoints.Count >= 2 &&
+                       SchematicGeometry.SamePoint(_wirePoints[^1], _wirePoints[^2]))
+                {
+                    _wirePoints.RemoveAt(_wirePoints.Count - 1);
+                }
+                _ctrlCollapsedPreviousDirection = default;
+            }
+            else
+            {
+                _wirePoints[^1] = head + step * grid;
+            }
+            return true;
+        }
+
+        Point nextPoint = head + step * grid;
+        if (!ValidateNewWiringSegment(head, nextPoint))
+        {
+            return false;
+        }
+        if (SameDirection(step, current))
+        {
+            _wirePoints[^1] = nextPoint;
+        }
+        else
+        {
+            _wirePoints.Add(nextPoint);
+        }
+        return true;
+    }
+
+    private bool ValidateNewWiringSegment(Point from, Point to)
+    {
+        if (SegmentHitsCollision(from, to) || WiringSupport.OverlapsAnyWire(_document, from, to))
+        {
+            _wiringInvalid = true;
+            return false;
+        }
+        // 自身早先的线段也不可共线重合；最后一段是当前正在延伸的段，下一步的相邻延伸不计重叠。
+        for (int i = 0; i + 1 < _wirePoints.Count - 1; i++)
+        {
+            if (SchematicGeometry.SegmentsCollinearOverlap(from, to, _wirePoints[i], _wirePoints[i + 1]))
+            {
+                _wiringInvalid = true;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private enum CtrlShiftResult
+    {
+        Applied,
+        Blocked,
+        Invalid,
+    }
+
+    /// <summary>Ctrl：只移动最后一个拐点；沿当前方向延伸/擦除，横向则平移当前段。</summary>
+    private void UpdateWiringWithControl(Point target, Point rawMouse)
+    {
+        int guard = 0;
+        bool perpendicularBlocked = false;
+        int lastShapeCount = -1;
+        Vector lastShapeDirection = default;
+
+        while (guard++ < 4096 && _wirePoints.Count >= 2)
+        {
+            Point head = _wirePoints[^1];
+            Vector current = CurrentDirection();
+            if (!SameDirection(current, _wiringForwardDirection))
+            {
+                _wiringForwardDirection = current;
+                _wiringForwardExtreme = ProjectOnDirection(rawMouse, current);
+            }
+            bool shapeChanged = _wirePoints.Count != lastShapeCount ||
+                                !SameDirection(current, lastShapeDirection);
+            if (shapeChanged)
+            {
+                perpendicularBlocked = false;
+                lastShapeCount = _wirePoints.Count;
+                lastShapeDirection = current;
+            }
+
+            Vector difference = target - head;
+            Vector perpendicularAxis = new(-current.Y, current.X);
+            double along = difference.X * current.X + difference.Y * current.Y;
+            double perpendicular = difference.X * perpendicularAxis.X + difference.Y * perpendicularAxis.Y;
+            bool hasCorner = _wirePoints.Count >= 3;
+            bool reverseAlong = along < -1e-6;
+            if (_wiringErasing && !reverseAlong)
+            {
+                _wiringErasing = false;
+                _wiringForwardExtreme = ProjectOnDirection(rawMouse, current);
+            }
+            if (reverseAlong && !_wiringErasing)
+            {
+                double pointerProjection = ProjectOnDirection(rawMouse, current);
+                _wiringForwardExtreme = Math.Max(_wiringForwardExtreme, pointerProjection);
+                if (_wiringForwardExtreme - pointerProjection >= EraserBacktrackWorld)
+                {
+                    _wiringErasing = true;
+                }
+            }
+
+            bool needAlong = Math.Abs(along) > 1e-6 && (!reverseAlong || _wiringErasing);
+            bool needPerpendicular = hasCorner && !perpendicularBlocked && Math.Abs(perpendicular) > 1e-6;
+            if (!needAlong && !needPerpendicular)
+            {
+                break;
+            }
+
+            bool chooseAlong;
+            if (needAlong && needPerpendicular)
+            {
+                if (along < -1e-6)
+                {
+                    chooseAlong = true;
+                }
+                else
+                {
+                    double rawAlong = Math.Abs(
+                        (rawMouse.X - head.X) * current.X +
+                        (rawMouse.Y - head.Y) * current.Y);
+                    double rawPerpendicular = Math.Abs(
+                        (rawMouse.X - head.X) * perpendicularAxis.X +
+                        (rawMouse.Y - head.Y) * perpendicularAxis.Y);
+                    chooseAlong = rawAlong >= rawPerpendicular;
+                }
+            }
+            else
+            {
+                chooseAlong = needAlong;
+            }
+
+            if (chooseAlong)
+            {
+                Vector step = along >= 0 ? current : -current;
+                if (!TryApplyNormalStep(step))
+                {
+                    break;
+                }
+            }
+            else
+            {
+                Vector step = perpendicular >= 0 ? perpendicularAxis : -perpendicularAxis;
+                CtrlShiftResult result = TryShiftLastCornerWithControl(step);
+                if (result == CtrlShiftResult.Invalid)
+                {
+                    break;
+                }
+                if (result == CtrlShiftResult.Blocked)
+                {
+                    perpendicularBlocked = true;
+                }
+            }
+        }
+        // Ctrl 的每次鼠标目标是一次完整的拐点移动；下一次回退重新计算迟滞。
+        _wiringErasing = false;
+    }
+
+    private CtrlShiftResult TryShiftLastCornerWithControl(Vector stepDirection)
+    {
+        if (_wirePoints.Count < 3)
+        {
+            return CtrlShiftResult.Blocked;
+        }
+        double grid = ComponentGeometry.GridSize;
+        Vector step = UnitAxis(stepDirection);
+        Point b = _wirePoints[^3];
+        Point c = _wirePoints[^2];
+        Point h = _wirePoints[^1];
+        Vector previousDirection = UnitAxis(c - b);
+        if (previousDirection.X == 0 && previousDirection.Y == 0)
+        {
+            // 上一段长度刚缩到 0：C 仍保留在 B 的位置作为消失拐点的锚点，
+            // 继续生长时用折叠前的方向判断往 B 的哪一侧伸出。
+            previousDirection = _ctrlCollapsedPreviousDirection;
+            if (previousDirection.X == 0 && previousDirection.Y == 0)
+            {
+                return CtrlShiftResult.Blocked;
+            }
+        }
+        if (!SameDirection(step, previousDirection) && !SameDirection(step, -previousDirection))
+        {
+            return CtrlShiftResult.Blocked;
+        }
+
+        // C 和 H 整体平移一格；C 可以到达 B（上一段长度为 0），也可以继续到 B 的另一侧。
+        // 原来“最小 1 格 + 跨过 AB 后直接跳到另一侧”的规则由连续过零取代。
+        Point newC = c + step * grid;
+        Point newH = h + step * grid;
+        if (!ValidateCtrlShift(b, newC, newH))
+        {
+            return CtrlShiftResult.Invalid;
+        }
+        _wirePoints[^2] = newC;
+        _wirePoints[^1] = newH;
+        _ctrlCollapsedPreviousDirection = SchematicGeometry.SamePoint(newC, b)
+            ? previousDirection
+            : default;
+        return CtrlShiftResult.Applied;
+    }
+
+    private bool ValidateCtrlShift(Point b, Point newC, Point newH)
+    {
+        var newSegments = new List<(Point A, Point B)>
+        {
+            (newC, newH),
+            (b, newC),
+        };
+        foreach (var (a1, b1) in newSegments)
+        {
+            if (SchematicGeometry.SamePoint(a1, b1))
+            {
+                continue;
+            }
+            if (SegmentHitsCollision(a1, b1) || WiringSupport.OverlapsAnyWire(_document, a1, b1))
+            {
+                _wiringInvalid = true;
+                return false;
+            }
+        }
+
+        // 最后两段（B→C 与 C→H）正在被修改；更早的线段仍需检查自身重合。
+        // 唯一例外是紧挨 B 的上上段 A→B：BC 缩到 0 时 CD 与它共线/重合，是 Ctrl 过零规则允许的结果。
+        for (int i = 0; i + 1 < _wirePoints.Count - 3; i++)
+        {
+            foreach (var (a1, b1) in newSegments)
+            {
+                if (SchematicGeometry.SamePoint(a1, b1))
+                {
+                    continue;
+                }
+                if (SchematicGeometry.SegmentsCollinearOverlap(
+                        a1, b1, _wirePoints[i], _wirePoints[i + 1]))
+                {
+                    _wiringInvalid = true;
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private void HandleNodeToolClick(Point position)
@@ -2124,7 +3263,7 @@ public sealed class SchematicView : FrameworkElement
         }
         if (_isWiring)
         {
-            FinishWiringOnEscape();
+            CancelWiring("已取消本次布线。");
         }
     }
 
@@ -2171,9 +3310,7 @@ public sealed class SchematicView : FrameworkElement
         }
         _panning = false;
         _isWiring = false;
-        _wirePoints.Clear();
-        _wireChunkStarts.Clear();
-        _previewPath.Clear();
+        ClearWiringState();
         _dragging = false;
         _dragComponentId = null;
         _rotationPreviewActive = false;
@@ -2397,7 +3534,12 @@ public sealed class SchematicView : FrameworkElement
         }
         else if (_isWiring)
         {
-            UpdateWirePreview(world);
+            // 缩放/平移不是鼠标移动：更新采样基准，避免把视图变化误判成运动方向。
+            _wiringPointerSample = world;
+            _hasWiringPointerSample = true;
+            _wiringLastPointerMovement = default;
+            ResetWiringVelocityTracking();
+            UpdateWirePreview(world, IsControlDown);
         }
     }
 

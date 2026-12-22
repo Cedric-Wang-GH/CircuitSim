@@ -1,5 +1,5 @@
 {
-  "Version": 2,
+  "Version": 3,
   "Components": [
     {
       "Id": "v1",
@@ -110,14 +110,6 @@
         { "X": 430, "Y": 200 },
         { "X": 430, "Y": 250 }
       ]
-    }
-  ],
-  "ConnectionPoints": [
-    {
-      "Id": "cp1",
-      "X": 400,
-      "Y": 300,
-      "Kind": "Manual"
     }
   ]
 }

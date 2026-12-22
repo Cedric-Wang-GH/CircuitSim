@@ -51,7 +51,6 @@ public static class NetlistBuilder
         }
 
         var wires = document.Wires ?? new List<SchematicWire>();
-        var connectionPoints = document.ConnectionPoints ?? new List<SchematicConnectionPoint>();
         var probes = document.Probes ?? new List<SchematicProbe>();
         for (int i = 0; i < wires.Count; i++)
         {
@@ -170,10 +169,13 @@ public static class NetlistBuilder
                     {
                         NodeId = nodeId,
                         WireId = wire.Id,
+                        WireOrder = wireIndex,
                         Start = cursor,
                         End = next,
                         StartIsCut = cursorIsCut,
                         EndIsCut = cut is not null,
+                        StartIsWireEndpoint = pointIndex == 0 && previousCut is null,
+                        EndIsWireEndpoint = pointIndex + 2 == rawPoints.Count && cut is null,
                     });
 
                     if (previousCut is not null)
@@ -217,67 +219,58 @@ public static class NetlistBuilder
             }
         }
 
-        // 引脚和各导线子段端点共享坐标时导通。电流探针割点两侧故意不合并。
-        var vertexMembers = new Dictionary<PointKey, List<int>>();
-        void AddVertexMember(Point point, int member)
-        {
-            var key = PointKey.From(point);
-            if (!vertexMembers.TryGetValue(key, out var list))
-            {
-                vertexMembers[key] = list = new List<int>();
-            }
-            list.Add(member);
-        }
-
+        // 同一坐标上的多个引脚仍然互连。
         foreach (var pinList in pinsAtPoint)
         {
-            foreach (int pin in pinList.Value)
+            for (int i = 1; i < pinList.Value.Count; i++)
             {
-                AddVertexMember(
-                    PointKey.ToPoint(pinList.Key),
-                    pin);
-            }
-        }
-        foreach (var segment in segments)
-        {
-            if (!segment.StartIsCut)
-            {
-                AddVertexMember(segment.Start, segment.NodeId);
-            }
-            if (!segment.EndIsCut)
-            {
-                AddVertexMember(segment.End, segment.NodeId);
-            }
-        }
-        foreach (var members in vertexMembers.Values)
-        {
-            for (int i = 1; i < members.Count; i++)
-            {
-                unionFind.Union(members[0], members[i]);
+                unionFind.Union(pinList.Value[0], pinList.Value[i]);
             }
         }
 
-        // 手动连接点/端口：把经过该点的导线子段和引脚连在一起。
-        foreach (var connectionPoint in connectionPoints)
+        // 同一根导线沿路径连续导通；电流探针割点两侧故意不合并。
+        for (int i = 1; i < segments.Count; i++)
         {
-            var point = new Point(connectionPoint.X, connectionPoint.Y);
-            var members = new List<int>();
-            foreach (var segment in segments)
+            WireSegment previous = segments[i - 1];
+            WireSegment current = segments[i];
+            if (previous.WireId == current.WireId &&
+                !previous.EndIsCut && !current.StartIsCut &&
+                SchematicGeometry.SamePoint(previous.End, current.Start))
             {
-                if (SchematicGeometry.PointOnSegment(point, segment.Start, segment.End))
+                unionFind.Union(previous.NodeId, current.NodeId);
+            }
+        }
+
+        // 无节点连接只由导线端点形成：端点碰到引脚、或碰到绘制它时已经存在的导线任一点（T 型入口）。
+        // 一根更晚绘制的导线从已有端点/拐角上方越过时没有点击端点，因此保持跨越、不导通。
+        var wireEndpoints = new List<(Point Position, int NodeId, int WireOrder)>();
+        foreach (var segment in segments)
+        {
+            if (segment.StartIsWireEndpoint)
+            {
+                wireEndpoints.Add((segment.Start, segment.NodeId, segment.WireOrder));
+            }
+            if (segment.EndIsWireEndpoint)
+            {
+                wireEndpoints.Add((segment.End, segment.NodeId, segment.WireOrder));
+            }
+        }
+
+        foreach (var (position, nodeId, wireOrder) in wireEndpoints)
+        {
+            if (pinsAtPoint.TryGetValue(PointKey.From(position), out var pinsAtEndpoint))
+            {
+                foreach (int pin in pinsAtEndpoint)
                 {
-                    members.Add(segment.NodeId);
+                    unionFind.Union(nodeId, pin);
                 }
             }
-            if (pinsAtPoint.TryGetValue(PointKey.From(point), out var pinsAtThisPoint))
+            foreach (var segment in segments)
             {
-                members.AddRange(pinsAtThisPoint);
-            }
-            if (members.Count > 1)
-            {
-                for (int i = 1; i < members.Count; i++)
+                if (segment.WireOrder <= wireOrder &&
+                    SchematicGeometry.PointOnSegment(position, segment.Start, segment.End))
                 {
-                    unionFind.Union(members[0], members[i]);
+                    unionFind.Union(nodeId, segment.NodeId);
                 }
             }
         }
@@ -453,6 +446,8 @@ public static class NetlistBuilder
     {
         public required string WireId { get; init; }
 
+        public required int WireOrder { get; init; }
+
         public required int NodeId { get; init; }
 
         public required Point Start { get; init; }
@@ -462,6 +457,10 @@ public static class NetlistBuilder
         public required bool StartIsCut { get; init; }
 
         public required bool EndIsCut { get; init; }
+
+        public required bool StartIsWireEndpoint { get; init; }
+
+        public required bool EndIsWireEndpoint { get; init; }
     }
 
     private sealed class ProbeCut

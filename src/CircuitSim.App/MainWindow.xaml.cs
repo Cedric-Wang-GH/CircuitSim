@@ -40,7 +40,6 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _cancellation;
     private SimulationResult? _lastResult;
     private readonly DocumentHistory _history = new();
-    private bool _updatingNodeTool;
     private readonly HashSet<string> _favorites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ProbeWindow> _probeWindows = new(StringComparer.Ordinal);
     private SchematicNetlist? _lastSchematicNetlist;
@@ -68,7 +67,6 @@ public partial class MainWindow : Window
             UpdatePropertyPanel();
         };
         Schematic.HintChanged += message => StatusText.Text = message;
-        Schematic.NodeToolModeChanged += OnNodeToolModeChanged;
         Schematic.ProbeToolChanged += OnProbeToolModeChanged;
         Schematic.ProbeActivated += OnProbeActivated;
         Schematic.ZoomChanged += OnZoomChanged;
@@ -126,12 +124,6 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Z && Keyboard.FocusedElement is not TextBoxBase)
-            {
-                Undo();
-                e.Handled = true;
-                return;
-            }
         }
 
         if (_isRunning || Keyboard.FocusedElement is TextBoxBase)
@@ -172,38 +164,6 @@ public partial class MainWindow : Window
     private void RotateButton_Click(object sender, RoutedEventArgs e) => Schematic.RotateOrPreview();
 
     private void RecenterButton_Click(object sender, RoutedEventArgs e) => Schematic.CenterView();
-
-    private void NodeToolButton_Checked(object sender, RoutedEventArgs e)
-    {
-        if (_updatingNodeTool)
-        {
-            return;
-        }
-        if (_isRunning)
-        {
-            _updatingNodeTool = true;
-            NodeToolButton.IsChecked = false;
-            _updatingNodeTool = false;
-            return;
-        }
-        Schematic.SetNodeToolMode(true);
-    }
-
-    private void NodeToolButton_Unchecked(object sender, RoutedEventArgs e)
-    {
-        if (_updatingNodeTool)
-        {
-            return;
-        }
-        Schematic.SetNodeToolMode(false);
-    }
-
-    private void OnNodeToolModeChanged(bool active)
-    {
-        _updatingNodeTool = true;
-        NodeToolButton.IsChecked = active;
-        _updatingNodeTool = false;
-    }
 
     private void VoltageProbeButton_Checked(object sender, RoutedEventArgs e)
     {
@@ -447,11 +407,6 @@ public partial class MainWindow : Window
     private void StopMenuItem_Click(object sender, RoutedEventArgs e)
     {
         StopButton_Click(sender, e);
-    }
-
-    private void UndoMenuItem_Click(object sender, RoutedEventArgs e)
-    {
-        Undo();
     }
 
     private void NewButton_Click(object sender, RoutedEventArgs e) => NewDocument();
@@ -1194,31 +1149,6 @@ public partial class MainWindow : Window
         MessageBox.Show(this, message, "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    private void Undo()
-    {
-        if (_isRunning)
-        {
-            return;
-        }
-        if (Schematic.TryHandleUndo())
-        {
-            return;
-        }
-        if (!_history.TryUndo(out SchematicDocument restored))
-        {
-            StatusText.Text = "没有可撤销的操作。";
-            return;
-        }
-
-        _document = restored;
-        _isDirty = true;
-        Schematic.Document = _document;
-        ClearResults();
-        UpdateTitle();
-        UpdatePropertyPanel();
-        UpdateNodeLabels();
-        StatusText.Text = "已撤销上一步操作。";
-    }
 }
 
 public sealed record ComponentSearchItem(

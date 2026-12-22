@@ -490,7 +490,12 @@ public static class SchematicLayoutEngine
                     !SchematicGeometry.SamePoint(anchor.Point, start) &&
                     !SchematicGeometry.SamePoint(anchor.Point, end))
                 .Select(anchor => anchor.Point);
-            var leg = CircuitRouter.Route(context, start, end, extraBlocked);
+            var leg = CircuitRouter.Route(
+                context,
+                start,
+                end,
+                extraBlocked,
+                objective: RoutingObjective.FewerCrossingsThenShortest);
             if (leg is null || leg.Count == 0)
             {
                 reason = "找不到绕开元件的合法路径，位置不可用。";

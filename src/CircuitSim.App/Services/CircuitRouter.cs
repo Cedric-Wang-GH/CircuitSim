@@ -24,6 +24,9 @@ public sealed class RoutingContext
 
     public HashSet<GridCell> CrossingCells { get; init; } = new();
 
+    /// <summary>经过一个导线内部网格点时要计的跨越次数（同一格可能被多根导线占用）。</summary>
+    public Dictionary<GridCell, int> CrossingWeights { get; init; } = new();
+
     public HashSet<GridEdge> BlockedEdges { get; init; } = new();
 
     public int ToCellX(double x) => (int)Math.Round(x / Grid);
@@ -102,12 +105,6 @@ public sealed class RoutingContextBuilder
             }
         }
 
-        // 连接点/端口不可穿过。
-        foreach (var connectionPoint in document.ConnectionPoints)
-        {
-            context.BlockedCells.Add(new GridCell(context.ToCellX(connectionPoint.X), context.ToCellY(connectionPoint.Y)));
-        }
-
         // 其他导线：顶点阻塞；内部单元仅允许直线穿过；已有线段本身禁止共线重叠。
         foreach (var wire in document.Wires)
         {
@@ -157,7 +154,9 @@ public sealed class RoutingContextBuilder
             }
             for (int x = min + 1; x < max; x++)
             {
-                context.CrossingCells.Add(new GridCell(x, ay));
+                var cell = new GridCell(x, ay);
+                context.CrossingCells.Add(cell);
+                context.CrossingWeights[cell] = context.CrossingWeights.GetValueOrDefault(cell) + 1;
             }
         }
         else if (SchematicGeometry.IsVertical(a, b))
@@ -170,10 +169,22 @@ public sealed class RoutingContextBuilder
             }
             for (int y = min + 1; y < max; y++)
             {
-                context.CrossingCells.Add(new GridCell(ax, y));
+                var cell = new GridCell(ax, y);
+                context.CrossingCells.Add(cell);
+                context.CrossingWeights[cell] = context.CrossingWeights.GetValueOrDefault(cell) + 1;
             }
         }
     }
+}
+
+/// <summary>布线绕行的字典序目标。</summary>
+public enum RoutingObjective
+{
+    /// <summary>布线绕行：路径长度最短第一，跨越已有导线次数第二。</summary>
+    ShortestThenCrossings,
+
+    /// <summary>元件拖动/旋转后的重布线：跨越次数最少第一，路径最短第二。</summary>
+    FewerCrossingsThenShortest,
 }
 
 /// <summary>90° 网格 A* 路由器。</summary>
@@ -184,7 +195,6 @@ public static class CircuitRouter
         (1, 0), (-1, 0), (0, 1), (0, -1),
     };
 
-    private const double TurnPenalty = 4.0;
     private const int MaxExpansions = 250_000;
 
     public static List<Point>? Route(
@@ -192,7 +202,8 @@ public static class CircuitRouter
         Point start,
         Point end,
         IEnumerable<Point>? extraBlockedPoints = null,
-        bool allowEndOnCrossing = false)
+        bool allowEndOnCrossing = false,
+        RoutingObjective objective = RoutingObjective.ShortestThenCrossings)
     {
         double grid = context.Grid;
         if (!IsOnGrid(start, grid) || !IsOnGrid(end, grid))
@@ -231,13 +242,20 @@ public static class CircuitRouter
         }
 
         var startState = new SearchState(startCell.X, startCell.Y, -1);
-        var frontier = new PriorityQueue<SearchState, double>();
+        var frontier = new PriorityQueue<SearchState, RouteCost>();
         var cameFrom = new Dictionary<SearchState, SearchState?>();
-        var gScore = new Dictionary<SearchState, double>();
+        var gScore = new Dictionary<SearchState, RouteCost>();
+        var closed = new HashSet<SearchState>();
 
-        double Heuristic(int x, int y) => Math.Abs(x - endCell.X) + Math.Abs(y - endCell.Y);
+        RouteCost Heuristic(int x, int y)
+        {
+            int manhattan = Math.Abs(x - endCell.X) + Math.Abs(y - endCell.Y);
+            // 两个目标下长度都是代价的一部分；曼哈顿距离是剩余长度的下界，且不会高估跨越次数。
+            return new RouteCost(manhattan, 0, 0, objective);
+        }
 
-        gScore[startState] = 0;
+        var startCost = new RouteCost(0, 0, 0, objective);
+        gScore[startState] = startCost;
         cameFrom[startState] = null;
         frontier.Enqueue(startState, Heuristic(startCell.X, startCell.Y));
 
@@ -247,8 +265,12 @@ public static class CircuitRouter
         {
             var state = frontier.Dequeue();
             expansions++;
+            if (!closed.Add(state))
+            {
+                continue;
+            }
             var cell = new GridCell(state.X, state.Y);
-            double currentG = gScore[state];
+            RouteCost currentG = gScore[state];
 
             if (cell == endCell)
             {
@@ -310,18 +332,21 @@ public static class CircuitRouter
                     continue;
                 }
 
-                double stepCost = 1.0;
-                if (state.Direction >= 0 && dir != state.Direction)
+                int crossingCount = 0;
+                if (isCrossingOnly)
                 {
-                    stepCost += TurnPenalty;
+                    // 离开一个导线内部交叉格才算完成一次跨越；终点/起点不计。
+                    crossingCount = context.CrossingWeights.GetValueOrDefault(cell, 1);
                 }
-                double tentative = currentG + stepCost;
+                int turnCount = state.Direction >= 0 && dir != state.Direction ? 1 : 0;
+                RouteCost tentative = currentG.AddStep(1, crossingCount, turnCount);
                 var nextState = new SearchState(nx, ny, dir);
-                if (gScore.TryGetValue(nextState, out double known) && known <= tentative + 1e-9)
+                if (gScore.TryGetValue(nextState, out RouteCost known) && known.CompareTo(tentative) <= 0)
                 {
                     continue;
                 }
 
+                closed.Remove(nextState);
                 gScore[nextState] = tentative;
                 cameFrom[nextState] = state;
                 frontier.Enqueue(nextState, tentative + Heuristic(nx, ny));
@@ -448,4 +473,48 @@ public static class CircuitRouter
     }
 
     private readonly record struct SearchState(int X, int Y, int Direction);
+
+    /// <summary>A* 的字典序代价：根据 RoutingObjective 决定长度与跨越次数的优先级，拐点数作最终平局。</summary>
+    private readonly struct RouteCost : IComparable<RouteCost>
+    {
+        public readonly int Length;
+        public readonly int Crossings;
+        public readonly int Turns;
+        public readonly RoutingObjective Objective;
+
+        public RouteCost(int length, int crossings, int turns, RoutingObjective objective)
+        {
+            Length = length;
+            Crossings = crossings;
+            Turns = turns;
+            Objective = objective;
+        }
+
+        public RouteCost AddStep(int length, int crossings, int turns) =>
+            new(Length + length, Crossings + crossings, Turns + turns, Objective);
+
+        public int CompareTo(RouteCost other)
+        {
+            int comparison;
+            if (Objective == RoutingObjective.ShortestThenCrossings)
+            {
+                comparison = Length.CompareTo(other.Length);
+                if (comparison != 0) return comparison;
+                comparison = Crossings.CompareTo(other.Crossings);
+                if (comparison != 0) return comparison;
+            }
+            else
+            {
+                comparison = Crossings.CompareTo(other.Crossings);
+                if (comparison != 0) return comparison;
+                comparison = Length.CompareTo(other.Length);
+                if (comparison != 0) return comparison;
+            }
+            return Turns.CompareTo(other.Turns);
+        }
+
+        public static RouteCost operator +(RouteCost left, RouteCost right) =>
+            new(left.Length + right.Length, left.Crossings + right.Crossings,
+                left.Turns + right.Turns, left.Objective);
+    }
 }
